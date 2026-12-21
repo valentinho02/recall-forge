@@ -189,12 +189,24 @@ def prior_status(conn, user: str, mode: str, parent: dict) -> dict:
         SELECT count(*) AS n FROM recallforge.weak_question_assignments
         WHERE user_id=%s AND mode=%s AND parent_question_id=%s AND parent_fingerprint=%s
     """, key).fetchone()["n"]
-    return {"latest": attempts, "assigned": assigned}
+    # Scope-generated personal roots can also need remediation. Existing weak
+    # variants cannot be parents: this prevents recursive variant chains.
+    origin = conn.execute("""
+        SELECT EXISTS(SELECT 1 FROM recallforge.scope_question_assignments a
+            WHERE a.user_id=%s AND a.mode=%s AND a.question_id=%s
+              AND a.collection=%s AND a.corpus_id=%s) AS scope_root,
+               EXISTS(SELECT 1 FROM recallforge.weak_question_assignments a
+            WHERE a.user_id=%s AND a.mode=%s AND a.question_id=%s
+              AND a.collection=%s AND a.corpus_id=%s) AS is_remediation
+    """, (user,mode,parent["question_id"],parent["collection"],parent["corpus_id"])*2).fetchone()
+    return {"latest": attempts, "assigned": assigned, **origin}
 
 
 def eligibility_reason(row: dict, status: dict, mode: str, minimum: int, at) -> str | None:
-    # Avoid recursive chains of variants and old mastered questions.
-    if row.get("question_scope", "shared") != "shared":
+    # Shared cards and assigned PDF-scope roots can be remediated.
+    # Never treat an existing remediation card as a new parent.
+    if row.get("question_scope", "shared") != "shared" and (
+            not status.get("scope_root") or status.get("is_remediation")):
         return "personal_variant_not_a_parent"
     if struggles(row) < minimum:
         return "not_enough_struggles"
@@ -218,8 +230,8 @@ def choose_targets(conn, collection: str, corpus: str, user: str, mode: str,
     skipped = Counter()
     at = now_utc()
     for row in rows:
-        if struggles(row) < minimum or row.get("question_scope", "shared") != "shared":
-            skipped["not_enough_struggles_or_personal"] += 1
+        if struggles(row) < minimum:
+            skipped["not_enough_struggles"] += 1
             continue
         reason = eligibility_reason(row, prior_status(conn, user, mode, row), mode, minimum, at)
         if reason:
