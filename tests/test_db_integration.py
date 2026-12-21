@@ -1,0 +1,98 @@
+"""Optional real PostgreSQL/pgvector + FSRS scenario. No paid model calls.
+Run only on an explicitly disposable database named recallforge_ci.
+"""
+import os
+import unittest
+from contextlib import nullcontext
+from urllib.parse import urlsplit
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from cryptography.fernet import Fernet
+import api
+import answer_evaluator
+from accounts import create_account, init_tables
+from question_generator import init_questions, valid_candidate, candidate_ranges, insert_params
+from question_refiner import init_refinements
+from rag_question_generator import init_tables as init_rag, INSERT_PERSONAL
+from vector_store import init_db, db_connect, UPSERT_CHUNK, search_chunks, UPSTAGE_PASSAGE
+from weak_question_generator import init_weak_tables
+
+URL=os.getenv("RECALLFORGE_INTEGRATION_DB_URL","")
+@unittest.skipUnless(URL,"No dedicated PostgreSQL integration database configured")
+class DBIntegration(unittest.TestCase):
+    def test_real_vector_db_personal_approval_and_fsrs(self):
+        if urlsplit(URL).path != "/recallforge_ci":
+            self.fail("Integration test requires the disposable recallforge_ci database")
+        from pgvector import Vector
+        from psycopg.types.json import Jsonb
+        from pgvector.psycopg import register_vector
+        sid=uuid4().hex[:10]
+        collection="ci_"+sid
+        corpus="corpus_"+sid
+        owner="owner_"+sid; other="other_"+sid
+        password="fixture-password-123"
+        text="물체에 작용하는 알짜힘은 질량과 가속도의 곱으로 나타낼 수 있다."
+        chunk={"chunk_id":"chunk_"+sid,"subject":"물리","content":text,"source":"fixture.pdf","pages":[1],
+               "page":1,"heading":"운동 법칙","metadata":{},"needs_review":False,"eligible_for_auto_quiz":True}
+        item={"evidence":text,"answer":"가속도","concept":"운동 법칙","difficulty":"easy","extra_evidence":""}
+        v=[1.0]+[0.0]*1023
+        env={"DATABASE_URL":URL,"RECALLFORGE_MASTER_KEY":Fernet.generate_key().decode(),
+             "RECALLFORGE_MODE":"study","RECALLFORGE_COLLECTION":collection}
+        with patch.dict(os.environ,env):
+            with db_connect() as conn:
+                init_db(conn);init_questions(conn);init_refinements(conn);init_rag(conn);init_weak_tables(conn);init_tables(conn)
+                conn.execute("INSERT INTO recallforge.collections(name,active_corpus) VALUES(%s,%s)",(collection,corpus))
+                conn.execute(UPSERT_CHUNK,(collection,corpus,chunk["chunk_id"],chunk["source"],chunk["subject"],
+                    1,[1],chunk["heading"],text,False,True,UPSTAGE_PASSAGE,Vector(v),Jsonb({})))
+                card=valid_candidate(chunk,candidate_ranges(chunk),item,collection,corpus,"fixture")
+                conn.execute(INSERT_PERSONAL,insert_params(card)).fetchone()
+                account=create_account(conn,owner,password)
+                second=create_account(conn,other,password)
+                for user in (account.user_id,second.user_id):
+                    conn.execute("""INSERT INTO recallforge.scope_question_assignments
+                        (user_id,mode,question_id,topic_id,scope_topic,collection,corpus_id,scope_pages)
+                        VALUES (%s,'study',%s,'t_fixture','운동 법칙',%s,%s,ARRAY[1])""",
+                        (user,card["question_id"],collection,corpus))
+                self.assertEqual(search_chunks(conn,collection,v,subject="물리",top_k=1)[0]["chunk_id"],chunk["chunk_id"])
+            qid=card["question_id"]
+            def client_for(username):
+                c=TestClient(api.app,base_url="http://127.0.0.1:8000",client=("127.0.0.1",50000))
+                r=c.post("/api/auth/login",json={"username":username,"password":password})
+                self.assertEqual(r.status_code,200,r.text)
+                return c
+            a,b=client_for(owner),client_for(other)
+            self.assertEqual(a.get("/api/queue").json()["questions"],[])
+            p=a.get(f"/api/personal/{qid}/preview")
+            self.assertEqual(p.status_code,200,p.text)
+            r=a.post(f"/api/personal/{qid}/decision",json={"question_version":p.json()["question_version"],"decision":"approved"})
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(b.get("/api/queue").json()["questions"],[])
+            q=a.get("/api/queue").json()["questions"][0]
+            self.assertEqual(q["question_id"],qid);self.assertNotIn("answer",q)
+            self.assertEqual(a.put("/api/account/api-key",json={"api_key":"fixture-api-key-123"}).status_code,200)
+            grade={"verdict":"correct","question_issue":"none","matched_elements":["가속도"],
+                   "missing_elements":[],"incorrect_elements":[],"source_quote":text,
+                   "reason":"필수 개념과 일치합니다.","feedback":"복습하세요."}
+            payload={"question_id":qid,"question_version":q["question_version"],"attempt_id":str(uuid4()),
+                     "answer":"가속도","self_rating":"good"}
+            with patch.object(api,"user_upstage_client",return_value=nullcontext("fake-client")) as client, \
+                 patch.object(answer_evaluator,"call_json",return_value=(grade,{})) as call:
+                result=a.post("/api/reviews",json=payload)
+                self.assertEqual(result.status_code,200,result.text)
+                self.assertTrue(result.json()["recorded"])
+                self.assertGreater(result.json()["interval_seconds"],0)
+                client.assert_called_once_with("fixture-api-key-123")
+                self.assertEqual(a.post("/api/reviews",json=payload).json()["idempotent_replay"],True)
+                call.assert_called_once()
+            with db_connect() as conn:
+                counts=conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()
+                self.assertEqual(counts["n"],1)
+                s=conn.execute("SELECT review_status FROM recallforge.questions WHERE question_id=%s",(qid,)).fetchone()
+                self.assertEqual(s["review_status"],"draft") # no global promotion
+            a.post("/api/auth/logout")
+            self.assertEqual(a.get("/api/dashboard").status_code,401)
+            self.assertEqual(client_for(owner).get("/api/dashboard").json()["stats"]["review_count"],1)
+if __name__=="__main__":
+    unittest.main()

@@ -1,0 +1,47 @@
+# Single-worker private beta behind HTTPS. Do not publish db or app ports.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: recallforge
+      POSTGRES_DB: recallforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a random URL-safe password}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U recallforge -d recallforge"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://recallforge:${POSTGRES_PASSWORD}@db:5432/recallforge
+      RECALLFORGE_ENV: production
+      RECALLFORGE_MODE: study
+      RECALLFORGE_PUBLIC_ORIGIN: https://${RECALLFORGE_DOMAIN:?set the actual DNS hostname}
+      RECALLFORGE_MASTER_KEY: ${RECALLFORGE_MASTER_KEY:?set the persistent Fernet key}
+      RECALLFORGE_COLLECTION: study
+    # Initialization is additive. The DB volume must be backed up before upgrades.
+    command: ["sh","-c","python bootstrap.py && exec python -m uvicorn api:app --host 0.0.0.0 --port 8000 --workers 1 --no-proxy-headers --no-access-log"]
+    expose: ["8000"]
+  proxy:
+    image: caddy:2.10
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      RECALLFORGE_DOMAIN: ${RECALLFORGE_DOMAIN:?set the actual DNS hostname}
+    ports: ["80:80","443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  db_data:
+  caddy_data:
+  caddy_config:

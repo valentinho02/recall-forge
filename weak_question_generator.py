@@ -265,11 +265,18 @@ def merge_sources(parent: dict, results: list[dict], top_k: int) -> list[dict]:
     return out
 
 
-def retrieve_sources(collection: str, corpus: str, parent: dict, top_k: int) -> list[dict]:
+def retrieve_sources(collection: str, corpus: str, parent: dict, top_k: int, *, client=None) -> list[dict]:
     # No student's answer, user ID, or review history is sent to the embedding API.
     query = f"{parent['subject']} {parent['concept']} " + parent["question_text"].replace(
         "____", parent["answer"], 1)
-    vector = embed_query(query)
+    if client is None:
+        vector = embed_query(query)  # CLI uses its explicit local environment.
+    else:
+        from chunking import vectorize
+        from vector_store import UPSTAGE_QUERY, DIM
+        vectors, _ = vectorize(client, [query], UPSTAGE_QUERY, 1, DIM,
+                               provider="upstage", print_progress=False)
+        vector = vectors[0]
     from pgvector.psycopg import register_vector
     with db_connect() as conn:
         lock_corpus(conn, collection, corpus)
@@ -289,7 +296,7 @@ def visible_questions(conn, collection: str, corpus: str, user: str, mode: str,
         FROM recallforge.questions q
         WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND
           (q.question_scope='shared' OR EXISTS (
-            SELECT 1 FROM recallforge.weak_question_assignments a
+            SELECT 1 FROM recallforge.personal_question_memberships a
             WHERE a.question_id=q.question_id AND a.user_id=%s AND a.mode=%s
             AND a.collection=q.collection AND a.corpus_id=q.corpus_id))
         ORDER BY q.question_id
@@ -584,3 +591,4 @@ def main() -> int:
 
 if __name__=="__main__":
     raise SystemExit(main())
+

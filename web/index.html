@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f7f6f2">
+<meta name="description" content="RecallForge — 개인 맞춤 빈칸 복습">
+<title>RecallForge · 학습 대시보드</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<section id="authScreen" class="auth-screen" hidden></section>
+<div class="shell" id="appShell" hidden>
+  <aside class="sidebar" aria-label="메인 메뉴">
+    <a class="brand" href="#home" data-nav="home"><span class="brand-mark">R<span>F</span></span><span class="brand-name">Recall<span>Forge</span></span></a>
+    <nav class="nav">
+      <button data-nav="home" class="nav-item active"><span class="nav-icon">▦</span>홈</button>
+      <button data-nav="study" class="nav-item"><span class="nav-icon">▤</span>오늘의 복습<span class="nav-count" id="navDue">0</span></button>
+      <button data-nav="personal" class="nav-item"><span class="nav-icon">▣</span>내 문제 검수</button>
+      <button data-nav="weak" class="nav-item"><span class="nav-icon target-icon">◎</span>취약 개념</button>
+      <button data-nav="stats" class="nav-item"><span class="nav-icon">▥</span>학습 통계</button>
+    </nav>
+    <div class="sidebar-bottom">
+      <button class="profile profile-button" data-nav="settings"><span class="avatar" aria-hidden="true">U</span><div><strong id="profileName">사용자</strong><small>계정 설정</small></div></button>
+    </div>
+  </aside>
+  <div class="page">
+    <header class="topbar"><div class="mobile-brand"><span class="brand-mark mini">RF</span> RecallForge</div><span class="breadcrumb" id="breadcrumb"></span><div class="top-right"><span id="todayDate" class="date"></span><span class="mini-demo" id="modeLabel">연결 중</span><button class="top-settings" data-nav="settings" aria-label="계정 설정">설정</button></div></header>
+    <main id="main" tabindex="-1"></main>
+  </div>
+</div>
+<nav class="mobile-nav" id="mobileNav" aria-label="모바일 메뉴" hidden>
+  <button data-nav="home" class="active"><span>▦</span>홈</button>
+  <button data-nav="study"><span>▤</span>복습</button>
+  <button data-nav="weak"><span>◎</span>취약 개념</button>
+  <button data-nav="stats"><span>▥</span>통계</button>
+</nav>
+<noscript>이 사이트의 학습 기능을 사용하려면 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>

@@ -21,13 +21,14 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
 from vector_store import db_connect, load_env, active_corpus, upstage_client
 
 DEFAULT_MODEL = "solar-mini-4-5"
-PROMPT_VERSION = "cloze-extractive-v1"
+PROMPT_VERSION = "cloze-extractive-v2"
 DEFAULT_COLLECTION = "study"
 BLANK = "____"
 # The answer label at the beginning of a line separates O/X propositions from
@@ -171,6 +172,8 @@ SYSTEM_PROMPT = """너는 변리사 시험 복습용 빈칸 문제의 후보를 
    그림만 있는 부분은 출제하지 않는다. 원문에 없는 현행법이나 과학 지식을 보충하지 않는다.
 6. LaTeX 식은 원문 그대로 유지한다. 수식을 답으로 선택한다면 완전한 수식 또는
    온전한 수학 항을 고른다. 명령어/중괄호를 반으로 자르지 않는다. 조건과 변수를 남겨라.
+6a. 수식의 첨자·부호·괄호·단위가 깨지거나 표/그림 없이 의미를 확정할 수 없으면 제외한다.
+    증거 구절이 문장 중간에서 끊기거나 문맥 없는 지시어로 시작하면 선택하지 않는다.
 7. extra_evidence는 해설에 도움이 되는 다른 연속 원문 구절이다. 적합한 구절이 없으면
    빈 문자열을 사용한다. 설명을 새로 지어내지 않는다.
 8. concept는 핵심 개념 이름, difficulty는 easy/medium/hard 중 하나다.
@@ -292,6 +295,22 @@ def braces_balanced(text: str) -> bool:
     return depth==0
 
 
+def formula_text_safe(text: str) -> bool:
+    # Obvious extraction failures are never "repaired" by guessing. Preserve
+    # real superscripts, subscripts, minus signs, Greek letters and Unicode units.
+    if "\ufffd" in text or any(unicodedata.category(c) == "Co" for c in text):
+        return False
+    pairs = {")":"(","]":"[","}":"{"}
+    stack = []
+    for c in text:
+        if c in "([{":
+            stack.append(c)
+        elif c in pairs:
+            if not stack or stack.pop() != pairs[c]:
+                return False
+    return not stack
+
+
 def hash_text(*items: str) -> str:
     payload=json.dumps(items,ensure_ascii=False,separators=(",",":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
@@ -320,6 +339,8 @@ def valid_candidate(chunk: dict, ranges: list[EvidenceRange], item: dict,
     # (A normal science formula written with a pipe separator may be skipped.)
     if "|" in original or LEGACY_TABLE.search(original):
         raise CandidateError("ambiguous_table")
+    if chunk["subject"] in {"물리","화학","생물","지구과학"} and not formula_text_safe(evidence_display):
+        raise CandidateError("unsafe_science_notation")
     if not braces_balanced(evidence_display):
         raise CandidateError("unbalanced_formula")
     x,y=contiguous_match(evidence_display,answer_display)
@@ -693,3 +714,4 @@ def main()->int:
 
 if __name__=="__main__":
     raise SystemExit(main())
+

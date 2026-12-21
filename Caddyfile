@@ -1,0 +1,16 @@
+{$RECALLFORGE_DOMAIN} {
+    encode zstd gzip
+    @upload path /api/scope/analyze
+    handle @upload {
+        request_body {
+            max_size 20MB
+        }
+        reverse_proxy app:8000
+    }
+    handle {
+        request_body {
+            max_size 64KB
+        }
+        reverse_proxy app:8000
+    }
+}

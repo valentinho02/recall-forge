@@ -1,0 +1,76 @@
+const {chromium}=require("playwright");
+const http=require("http"),fs=require("fs"),path=require("path"),assert=require("assert");
+const root=path.resolve(__dirname,"../web");
+const T="t_"+"a".repeat(24);
+const stats={due_reviews:0,new:1,review_count:0,accuracy:null,available_questions:1,subjects:[{subject:"민법",available_questions:1,new:1,due_reviews:0}]};
+const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효",question_text:"기간은 ____이다.",review_status:"draft",question_scope:"personal",evidence_pages:[15]};
+(async()=>{
+  const server=http.createServer((req,res)=>{
+    const name=req.url==="/"?"index.html":req.url.slice(1).split("?")[0];
+    const f=path.join(root,name);
+    if(!fs.existsSync(f)||!fs.statSync(f).isFile()){res.writeHead(404);res.end();return;}
+    res.writeHead(200,{"Content-Type":name.endsWith(".js")?"application/javascript":name.endsWith(".css")?"text/css":"text/html"});
+    res.end(fs.readFileSync(f));
+  });
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  const port=server.address().port;
+  let browser;
+  try{
+    browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
+    const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
+    let generated=false, analyzed=false, queue=false, approved=false, errors=[];
+    page.on("pageerror",e=>errors.push(e.message));
+    page.on("dialog",d=>d.accept());
+    await page.route("**/api/**",async route=>{
+      const request=route.request(),u=new URL(request.url());let data;
+      switch(u.pathname){
+        case "/api/auth/me":data={username:"inho",api_key_saved:true};break;
+        case "/api/dashboard":data={mode:"study",stats,activity:[{count:0}],weak_questions:[],history:[]};break;
+        case "/api/scope/questions":data={questions:generated?[{...question,personal_review_status:approved?"approved":null}]:[]};break;
+        case "/api/personal":data={questions:generated?[{...question,personal_review_status:approved?"approved":null}]:[]};break;
+        case "/api/personal/q_scope/preview":data={...question,question_version:"a".repeat(64),answer:"테스트 답",source:"fixture.pdf",evidence:"테스트 근거",source_ok:true};break;
+        case "/api/personal/q_scope/decision":
+          assert.equal(request.postDataJSON().decision,"approved");
+          assert.equal(request.postDataJSON().question_version,"a".repeat(64));
+          approved=true;data={question_id:"q_scope",decision:"approved"};break;
+        case "/api/scope/analyze":
+          assert.equal(request.headers()["content-type"],"application/pdf");
+          assert.equal(u.searchParams.get("pages"),"15-16");
+          analyzed=true;
+          data={scope_id:"a".repeat(32),status:"partial",warnings:["일부 범위 제외"],selected_pages:[15,16],
+                api_calls:1,max_topics:5,topics:[{topic_id:T,subject:"민법",topic:"소멸시효",pages:[15]}]};break;
+        case "/api/scope/generate":
+          assert.deepStrictEqual(request.postDataJSON().topic_ids,[T]);
+          assert.equal(request.postDataJSON().allow_partial,true);
+          generated=true;data={topics:[{topic:"소멸시효",outcome:"created",question_id:"q_scope"}],warnings:[]};break;
+        case "/api/queue":
+          assert.equal(u.searchParams.get("question_id"),"q_scope");queue=true;
+          data={questions:[{...question,question_status:"draft",queue_type:"new",difficulty:"medium",question_version:"a".repeat(64)}]};break;
+        default:throw new Error("unexpected endpoint "+u.pathname);
+      }
+      await route.fulfill({json:data});
+    });
+    await page.goto("http://127.0.0.1:"+port);
+    await page.getByRole("button",{name:"문제 만들기",exact:true}).click();
+    await page.locator("#studyPdf").setInputFiles({name:"study.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
+    await page.locator("#scopePages").fill("15-16");
+    await page.locator("#pdfConsent").check();
+    await page.getByRole("button",{name:"범위 분석",exact:true}).click();
+    await page.locator("[data-scope-topic]").check();
+    assert.equal(await page.locator("#scopeGenerate").isDisabled(),true);
+    await page.locator("#allowPartial").check();
+    assert.equal(await page.locator("#scopeGenerate").isDisabled(),false);
+    await page.locator("#scopeGenerate").click();
+    await page.locator("[data-personal-preview]").first().waitFor();
+    assert(analyzed&&generated);
+    assert.equal(await page.locator("[data-scope-quiz]").count(),0);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await page.locator("[data-personal-preview]").first().click();
+    await page.getByRole("button",{name:"확인 후 승인"}).click();
+    await page.locator("[data-scope-quiz]").first().click();
+    assert(approved);
+    await page.locator(".question").waitFor(); assert((await page.locator(".question").textContent()).includes("기간은"));
+    assert(queue);assert.deepStrictEqual(errors,[]);
+    console.log("Mobile browser flow: PDF + scope confirmation + generation + exact quiz OK");
+  }finally{if(browser)await browser.close();server.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});
