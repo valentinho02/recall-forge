@@ -1,0 +1,148 @@
+{
+  "schema_version": "recallforge-scope-v1",
+  "prompt_version": "pdf-scope-v1",
+  "document": {
+    "filename": "study.pdf",
+    "pdf_pages": 147,
+    "selected_pages": [
+      15,
+      16
+    ],
+    "readable_pages": [
+      15,
+      16
+    ],
+    "unreadable_pages": [],
+    "text_chars": 4664,
+    "planned_chat_calls": 1
+  },
+  "model": "solar-mini-4-5",
+  "status": "partial",
+  "requires_confirmation": true,
+  "api_calls": 1,
+  "usage": {
+    "prompt_tokens": 2783,
+    "completion_tokens": 933
+  },
+  "rejected_items": {
+    "invalid_item": 1,
+    "unmatched_evidence": 2
+  },
+  "warnings": [
+    "모델이 반환한 일부 주제는 원문 근거 검증에 실패하여 제외했습니다."
+  ],
+  "topics": [
+    {
+      "topic_id": "t_156e377b9ccb7db3cb1df7c6",
+      "subject": "민법",
+      "topic": "공로 부지의 소유권 행사와 권리남용",
+      "keywords": [
+        "공로",
+        "소유권 행사",
+        "권리남용"
+      ],
+      "pages": [
+        15
+      ],
+      "evidence": [
+        {
+          "page": 15,
+          "quote": "어떤 토지가 개설경위를 불문하고 일반 공중의 통행에 공용되는 도로, 즉 공로가 되면 그 부지의 소유권 행사는 제약을 받게 되며, 이는 소유자가 수인하여야만 하는 재산권의 사회적 제약에 해당한다."
+        }
+      ]
+    },
+    {
+      "topic_id": "t_816904c4fea6741e13a28f8e",
+      "subject": "민법",
+      "topic": "시효완성 후 채무승인과 시효이익 포기 추정",
+      "keywords": [
+        "시효완성",
+        "추정"
+      ],
+      "pages": [
+        15
+      ],
+      "evidence": [
+        {
+          "page": 15,
+          "quote": "채무자가 시효완성 후 채무를 승인한 경우에는 시효완성의 사실을 알고 그 이익을 포기한 것으로 추정된다."
+        }
+      ]
+    },
+    {
+      "topic_id": "t_cbfda7a1bb6042e6715fb2a5",
+      "subject": "민법",
+      "topic": "최고 후 6개월 내 채무승인과 시효중단",
+      "keywords": [
+        "최고",
+        "시효중단",
+        "민법 제174조"
+      ],
+      "pages": [
+        15
+      ],
+      "evidence": [
+        {
+          "page": 15,
+          "quote": "최고 후 6개월 내에 채무자의 승인이 있는 경우에도 위 규정을 유추적용하여 시효중단의 효력이 발생한다고 해석하는 것이 타당하다"
+        }
+      ]
+    },
+    {
+      "topic_id": "t_8ee8f685834537d4807262a8",
+      "subject": "민법",
+      "topic": "피압류채권 부존재 시 압류집행과 집행채권 소멸시효 중단",
+      "keywords": [
+        "압류"
+      ],
+      "pages": [
+        15
+      ],
+      "evidence": [
+        {
+          "page": 15,
+          "quote": "채권자가 채무자의 제3채무자에 대한 채권을 압류할 당시 그 피압류채권이 부존재하는 경우에도 집행채권에 대한 권리 행사로 볼 수 있으므로 특별한 사정이 없는 한 압류집행으로써 그 집행채권의 소멸시효는 중단된다."
+        }
+      ]
+    },
+    {
+      "topic_id": "t_cb54bd1d273e65c2c6bf8be3",
+      "subject": "민법",
+      "topic": "소유권에 기한 방해배제청구권의 방해 개념과 제거 청구",
+      "keywords": [
+        "방해배제청구권",
+        "방해",
+        "손해"
+      ],
+      "pages": [
+        16
+      ],
+      "evidence": [
+        {
+          "page": 16,
+          "quote": "소유권에 기한 방해배제청구권에 있어서 '방해'라 함은 현재에도 지속되고 있는 침해를 의미하고, 법익 침해가 과거에 일어나서 이미 종결된 경우에 해당하는 '손해'의 개념과는 다르다 할 것이어서, 소유권에 기한 방해배제청구권은 방해결과의 제거를 내용으로 하는 것이 되어서는 아니 되며"
+        }
+      ]
+    },
+    {
+      "topic_id": "t_95a0145ba406c9abe3cccbd2",
+      "subject": "민법",
+      "topic": "채무승인과 묵시적 시효이익 포기",
+      "keywords": [
+        "채무승인",
+        "묵시적",
+        "시효이익 포기"
+      ],
+      "pages": [
+        16
+      ],
+      "evidence": [
+        {
+          "page": 16,
+          "quote": "소멸시효 이익의 포기사유로서 채무승인은 그 표시의 방법에 아무런 제한이 없어 묵시적인 방법으로도 가능하기는 하지만, 적어도 채무자가 채권자에 대하여 부담하는 채무의 존재에 대한 인식의 의사를 표시함으로써 성립하게 되고"
+        }
+      ]
+    }
+  ],
+  "note": "출제 범위 후보입니다. 출제 근거·법령 정확성·완전성을 보증하지 않습니다."
+}
