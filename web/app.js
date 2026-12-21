@@ -1,0 +1,224 @@
+
+"use strict";
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dt=new Intl.DateTimeFormat("ko-KR",{month:"long",day:"numeric",weekday:"long",timeZone:"Asia/Seoul"});
+const shortDate=new Intl.DateTimeFormat("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Seoul"});
+const titles={home:"오늘의 학습",study:"오늘의 복습",weak:"취약 개념",stats:"학습 통계",settings:"계정 설정",scope:"PDF로 문제 만들기"};
+const labels={correct:"정답",partial:"부분정답",incorrect:"오답",uncertain:"검토 필요"};
+const difficulty={easy:"쉬움",medium:"보통",hard:"어려움"};
+const symbols={"민법":"法","특허법":"特","상표법":"商","디자인보호법":"設","물리":"物","화학":"化","생물":"生","지구과학":"地"};
+let dashboard=null, session=null, busy=false, loading=true, error="", filter="전체";
+let account=null, authMode="login", topics=[], chosenSubject="", chosenTopics=new Set(),
+  questionLimit=10, practice=false, topicLoaded=false, topicLoadError="", authError="";
+function showAccountUI(){ $("authScreen").hidden=!!account; $("appShell").hidden=!account; $("mobileNav").hidden=!account; }
+function resetAccount(){ scopeData=null;scopeSelected.clear();scopeResults=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";account=null;dashboard=null;session=null;topics=[];chosenTopics.clear();topicLoaded=false;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
+function authPage(){
+ const register=authMode==="register";
+ $("authScreen").innerHTML='<div class="auth-card"><div class="auth-brand"><span class="brand-mark">RF</span><strong>RecallForge</strong></div><h1>'+(register?"회원가입":"로그인")+'</h1><form id="authForm"><label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="32" minlength="3" autocapitalize="none" spellcheck="false"><label for="password">비밀번호</label><input id="password" type="password" name="password" autocomplete="'+(register?"new-password":"current-password")+'" required '+(register?'minlength="10"':'')+' maxlength="128">'+(register?'<p class="help">10자 이상 입력하세요.</p>':'')+notice(authError)+'<button class="primary auth-submit" '+(busy?"disabled":"")+' type="submit">'+(busy?"처리 중…":register?"가입하기":"로그인")+'</button></form><button class="text-link auth-switch" data-action="auth-switch">'+(register?"이미 계정이 있어요 · 로그인":"계정이 없나요? · 회원가입")+'</button></div>';
+}
+function settingsPage(){
+ return header("계정 설정")+'<article class="card account-card"><div class="card-header"><h2>사용자</h2><span class="pill">'+esc(account.username)+'</span></div><button class="secondary" data-action="logout">로그아웃</button></article><article class="card account-card"><div class="card-header"><h2>Upstage API 키</h2><span class="light-pill">'+(account.api_key_saved?"저장됨":"미등록")+'</span></div><p class="help">본인의 API 키로 PDF 분석, 문제 생성, 채점을 진행합니다. 키를 등록하거나 변경해 주세요. 저장 시 별도 API 비용은 발생하지 않습니다.</p><form id="keyForm"><label class="answer-label" for="apiKey">API 키</label><input id="apiKey" type="password" class="field" placeholder="'+(account.api_key_saved?"새 키 입력":"Upstage API 키 입력")+'" autocomplete="off" spellcheck="false" required minlength="10" maxlength="512"><div class="action-row"><button class="primary" '+(busy?"disabled":"")+' type="submit">키 저장</button>'+(account.api_key_saved?'<button class="secondary" type="button" data-action="delete-key">키 삭제</button>':'')+'</div></form>'+notice(error)+'</article>';
+}
+async function loadTopics(){
+ if(topicLoaded||busy)return;busy=true;topicLoadError="";render();
+ try{topics=(await api("topics")).topics;topicLoaded=true}catch(e){topicLoadError=e.message}finally{busy=false;render()}
+}
+function studyPicker(){
+ const available=topics.filter(t=>!chosenSubject||t.subject===chosenSubject);
+ const total=available.filter(t=>chosenTopics.size===0||chosenTopics.has(t.id)).reduce((n,t)=>n+(practice?t.total:t.due+t.new),0);
+ const list=available.map(t=>'<label class="topic-option"><input type="checkbox" data-topic="'+esc(t.id)+'" '+(chosenTopics.has(t.id)?"checked":"")+'><span class="topic-name">'+esc(t.name)+'</span><span class="topic-count">'+(practice?t.total:t.due+t.new)+'문제</span></label>').join("");
+ return '<article class="card study-picker"><div class="card-header"><h2>복습할 주제</h2></div><label class="answer-label" for="subjectSelect">과목</label><select class="field" id="subjectSelect"><option value="">전체 과목</option>'+[...new Set(topics.map(t=>t.subject))].map(n=>'<option value="'+esc(n)+'" '+(n===chosenSubject?"selected":"")+'>'+esc(n)+'</option>').join("")+'</select><label class="answer-label topic-label">세부 주제 <span class="help">선택하지 않으면 전체</span></label><div class="topic-list">'+(list||'<p class="notice">'+(busy?"불러오는 중…":"학습 가능한 주제 없음")+'</p>')+'</div>'+(topicLoadError?notice(topicLoadError)+'<button class="secondary" data-action="reload-topics">다시 조회</button>':'')+'<div class="study-options"><div><label class="answer-label" for="limitSelect">문제 수</label><select class="field" id="limitSelect">'+[5,10,20,30].map(n=>'<option value="'+n+'" '+(n===questionLimit?"selected":"")+'>'+n+'문제</option>').join("")+'</select></div><div><label class="answer-label" for="practiceSelect">복습 방식</label><select class="field" id="practiceSelect"><option value="scheduled" '+(!practice?"selected":"")+'>예정된 복습 + 신규</option><option value="practice" '+(practice?"selected":"")+'>자유 복습</option></select></div></div><p class="help">'+(practice?"모든 문제를 연습할 수 있으며 복습 주기와 정답률은 변경되지 않습니다.":"복습 기한이 된 문제와 아직 풀지 않은 문제만 출제합니다.")+'</p>'+notice(error)+'<div class="action-row"><span class="help">선택 범위 '+total+'문제</span><button class="primary" data-action="start-selected" '+(!topicLoaded||!total||busy?"disabled":"")+'>복습 시작</button></div></article>';
+}
+
+const route=()=>titles[location.hash.slice(1)]?location.hash.slice(1):"home";
+const date=v=>v?shortDate.format(new Date(v)):"-";
+function header(title,sub=""){return '<div class="page-title"><div><h1>'+esc(title)+'</h1>'+(sub?'<p class="subtitle">'+esc(sub)+'</p>':'')+'</div></div>'}
+function empty(title,button="홈으로",action="home"){return '<div class="card empty"><div><h2>'+esc(title)+'</h2><button class="primary" data-nav="'+action+'">'+esc(button)+'</button></div></div>'}
+function notice(message){return message?'<div class="notice" role="alert">'+esc(message)+'</div>':''}
+async function api(path,options={}){
+ const response=await fetch("/api/"+path,{cache:"no-store",...options,headers:{"Content-Type":"application/json",...options.headers}});
+ let data={};try{data=await response.json()}catch{}
+ if(!response.ok){
+   if(response.status===401&&account&&!path.startsWith("auth/")){resetAccount();authError="로그인 세션이 만료되었습니다.";render()}
+   throw new Error(typeof data.detail==="string"?data.detail:"요청 실패 ("+response.status+")");
+ }
+ return data;
+}
+async function refresh(){dashboard=await api("dashboard");$("modeLabel").textContent=dashboard.mode==="test"?"테스트 모드":"학습 모드";}
+function navigate(to){if(!titles[to])to="home";error="";if(location.hash==="#"+to){render()}else location.hash=to;if(to==="study"&&!session)loadTopics();if(to==="scope")loadScopeQuestions()}
+function metric(label,value,unit,caption,icon){return '<article class="metric"><div class="metric-top"><span>'+esc(label)+'</span><span class="metric-icon" aria-hidden="true">'+icon+'</span></div><div class="metric-value">'+esc(value)+(unit?'<span>'+esc(unit)+'</span>':'')+'</div>'+(caption?'<p class="metric-caption">'+esc(caption)+'</p>':'')+'</article>'}
+function accuracy(s){return s.accuracy===null?"–":Math.round(s.accuracy*100)}
+function metrics(s){return '<div class="grid metrics">'+metric("복습 대기",s.due_reviews,"문제","","◷")+metric("신규 문제",s.new,"문제","","＋")+metric("정답률",accuracy(s),s.accuracy===null?"":"%","누적 "+s.review_count+"회","◎")+'</div>'}
+function weakMini(){const a=dashboard.weak_questions.slice(0,3);return a.length?a.map(q=>'<div class="weak-item"><span class="weak-icon">◎</span><span class="weak-details"><strong>'+esc(q.concept)+'</strong><small>'+esc(q.subject)+'</small></span><span class="weak-score">'+(q.incorrect_count+q.partial_count)+'회</span></div>').join(""):'<p class="notice">취약 개념 없음</p>'}
+function subjects(){return dashboard.stats.subjects}
+function subjectCards(){return subjects().map(s=>{const reviewed=s.available_questions-s.new,percent=s.available_questions?Math.round(reviewed/s.available_questions*100):0;return '<button class="subject" data-subject="'+esc(s.subject)+'"><div class="subject-top"><span class="subject-symbol">'+esc(symbols[s.subject]||"學")+'</span><span class="subject-count">'+(s.due_reviews+s.new)+'개 대기</span></div><strong>'+esc(s.subject)+'</strong><small>'+reviewed+' / '+s.available_questions+'문제 학습</small><div class="bar"><i style="width:'+percent+'%"></i></div></button>'}).join("")}
+function home(){
+ const s=dashboard.stats,todo=s.due_reviews+s.new,today=dashboard.activity.at(-1)?.count||0,progress=(todo+today)?Math.round(today/(todo+today)*100):0;
+ return header("오늘의 학습")+metrics(s)+'<div class="overview"><article class="hero"><div class="hero-copy"><span class="hero-label">오늘의 복습</span><h2>'+todo+'문제</h2><p>복습 '+s.due_reviews+' · 신규 '+s.new+'</p><button class="primary" data-action="pick">주제 선택</button></div><div class="ring" style="--pct:'+progress+'%"><div class="ring-content"><strong>'+today+'</strong><small>오늘 학습 횟수</small></div></div></article><article class="card"><div class="card-header"><h2>취약 개념</h2><button class="text-link" data-nav="weak">전체 보기</button></div><div class="weak-compact">'+weakMini()+'</div></article></div><article class="card"><div class="card-header"><h2>공부한 PDF</h2><button class="primary" data-nav="scope">문제 만들기</button></div><p class="help">PDF에서 학습 범위를 확인하고 원하는 주제의 빈칸 문제를 만드세요.</p></article><div class="section-title"><h2>과목별 학습</h2></div><div class="subject-grid">'+subjectCards()+'</div>'+(!s.available_questions?notice("학습 가능한 문제가 없습니다. 문제 생성 및 승인 상태를 확인하세요."):"");
+}
+function uuid(){if(crypto.randomUUID)return crypto.randomUUID();const x=crypto.getRandomValues(new Uint8Array(16));x[6]=(x[6]&15)|64;x[8]=(x[8]&63)|128;const h=Array.from(x,z=>z.toString(16).padStart(2,"0")).join("");return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20)}
+async function startStudy(subject="",id="",selected=[],free=false,limit=10){
+ if(busy)return;if(!account.api_key_saved){navigate("settings");error="채점에 사용할 Upstage API 키를 먼저 등록하세요.";render();return}busy=true;error="";session=null;navigate("study");render();
+ try{const params=new URLSearchParams({limit:String(limit),new_limit:String(limit),practice:String(free)});for(const t of selected)params.append("topic",t);if(subject)params.set("subject",subject);if(id)params.set("question_id",id);
+ const result=await api("queue?"+params);session={questions:result.questions,index:0,done:0,skipped:0,subject,practice:free,attempt:uuid(),answer:"",rating:"good",result:null,started:Date.now()};}
+ catch(e){error=e.message}
+ finally{busy=false;render()}
+}
+function quizQueue(){return '<aside class="card"><div class="card-header"><h2>이번 복습</h2><span class="pill">'+session.done+' / '+session.questions.length+'</span></div><div class="queue-list">'+session.questions.map((q,i)=>'<div class="queue-entry '+(i===session.index?"current":i<session.index?"done":"")+'"><span class="queue-dot"></span><span>'+esc(q.subject)+' · '+(i+1)+'번</span></div>').join("")+'</div></aside>'}
+function gradeResult(){const r=session.result;return '<div class="feedback '+esc(r.verdict)+'"><h3 class="feedback-title">'+esc(labels[r.verdict]||r.verdict)+'</h3><p>입력한 답: '+esc(session.answer)+'</p>'+(r.reference_answer?'<p>모범 답: <span class="reference">'+esc(r.reference_answer)+'</span></p>':'')+'<p>'+esc(r.reason)+'</p>'+(r.feedback?'<p>'+esc(r.feedback)+'</p>':'')+'</div>'+notice(r.practice?"자유 복습 · 복습 주기 유지":r.recorded?'다음 복습: '+date(r.next_due_at_kst):"채점이 불확실하여 복습 기록에 반영하지 않았습니다.")+'<div class="action-row"><button class="primary" data-action="next">다음 문제</button></div>'}
+function study(){
+ const prefix=header("오늘의 복습",session?.subject||"");
+ if(!session)return prefix+studyPicker();
+ const q=session.questions[session.index];if(!q)return prefix+'<div class="card empty"><div><h2>'+esc(session.done?session.done+"문제 복습 완료":"복습할 문제 없음")+'</h2><p>'+session.skipped+'문제 건너뜀</p><button class="primary" data-nav="home">홈으로</button> <button class="secondary" data-action="pick">주제 다시 선택</button></div></div>';
+ const progress=Math.round(session.index/session.questions.length*100),rates=[["again","기억 안 남"],["hard","헷갈림"],["good","보통"],["easy","쉽게 기억"]];
+ return prefix+'<div class="study-layout"><section class="card study-card"><div class="study-progress"><div class="bar"><i style="width:'+progress+'%"></i></div><span>'+(session.index+1)+' / '+session.questions.length+'</span></div><div class="quiz-meta"><span class="chapter">'+esc(q.subject)+'</span><span class="light-pill">'+(session.practice?"자유 복습":q.queue_type==="new"?"신규":"복습")+'</span><span class="light-pill">'+esc(difficulty[q.difficulty]||q.difficulty)+'</span>'+(q.question_status==="draft"?'<span class="light-pill">검토 전</span>':'')+'</div><h2 class="question">'+esc(q.question_text).replace(/____/g,'<span class="blank">?</span>')+'</h2>'+
+ (session.result?gradeResult():'<form id="answerForm"><label class="answer-label" for="answer">정답</label><textarea id="answer" class="answer-input" rows="2" placeholder="정답 입력" spellcheck="false" required maxlength="1000" '+(busy?'disabled':'')+'>'+esc(session.answer)+'</textarea><p class="help">기억 난이도</p><div class="ratings" role="group" aria-label="기억 난이도">'+rates.map(([r,name])=>'<button type="button" class="rating '+(session.rating===r?"active":"")+'" data-rating="'+r+'" aria-pressed="'+(session.rating===r)+'" '+(busy?"disabled":"")+'><strong>'+name+'</strong></button>').join("")+'</div>'+notice(error)+'<div class="action-row"><button type="button" class="secondary" data-action="skip" '+(busy?'disabled':'')+'>나중에 풀기</button><button class="primary" type="submit" '+(busy?'disabled':'')+'>'+(busy?"채점 중…":session.practice?"채점하기":"채점 및 기록")+'</button></div></form>')+'</section>'+quizQueue()+'</div>';
+}
+function weakPage(){const list=dashboard.weak_questions.filter(q=>filter==="전체"||q.subject===filter);return header("취약 개념")+'<div class="filter-row">'+["전체",...subjects().map(s=>s.subject)].map(s=>'<button class="filter '+(s===filter?"active":"")+'" data-filter="'+esc(s)+'">'+esc(s)+'</button>').join("")+'</div>'+(list.length?'<div class="grid weak-grid">'+list.map(q=>{const due=!q.due_at_kst||Date.parse(q.due_at_kst)<=Date.now();return '<article class="card weak-card"><div class="subject-label">'+esc(q.subject)+'</div><h3>'+esc(q.concept)+'</h3><p>오답 '+q.incorrect_count+'회 · 부분정답 '+q.partial_count+'회 · 어려운 회상 '+q.hard_count+'회</p><div class="bottom"><span>'+esc(due?"복습 대기":date(q.due_at_kst))+'</span><button class="secondary" data-weak="'+esc(q.question_id)+'" '+(due?"":"disabled")+'>복습하기</button></div></article>'}).join("")+'</div>':empty("취약 개념 없음"))}
+function chart(){const days=dashboard.activity,max=Math.max(1,...days.map(d=>d.count));return '<div class="chart" role="img" aria-label="최근 7일 학습 횟수">'+days.map((d,i)=>'<div class="chart-col"><span class="chart-count">'+d.count+'</span><div class="chart-bar" style="height:'+Math.max(3,Math.round(d.count/max*155))+'px"></div><span class="chart-label">'+(i===6?"오늘":new Intl.DateTimeFormat("ko-KR",{weekday:"short",timeZone:"Asia/Seoul"}).format(new Date(d.day+"T12:00:00+09:00")))+'</span></div>').join("")+'</div>'}
+function statsPage(){const s=dashboard.stats;return header("학습 통계")+metrics(s)+'<div class="stat-layout"><article class="card"><div class="card-header"><h2>최근 7일 학습량</h2></div>'+chart()+'</article><article class="card"><div class="card-header"><h2>과목별 정답률</h2></div>'+subjects().map(x=>'<div class="stat-subject"><div class="stat-subject-head"><span>'+esc(x.subject)+'</span><span>'+(x.accuracy===null?"학습 전":accuracy(x)+"%")+'</span></div><div class="bar"><i style="width:'+(x.accuracy===null?0:accuracy(x))+'%"></i></div></div>').join("")+'</article></div><article class="card history"><div class="card-header"><h2>최근 학습 기록</h2></div>'+(dashboard.history.length?dashboard.history.map(e=>'<div class="history-row"><div>'+esc(e.student_answer)+'<small>'+esc(e.subject)+'</small></div><span class="verdict '+esc(e.verdict)+'">'+esc(labels[e.verdict])+'</span><span class="time">'+date(e.reviewed_at_kst)+'</span></div>').join(""):notice("학습 기록 없음"))+'</article>'}
+function render(){showAccountUI();if(!account){authPage();return}const r=route();$("profileName").textContent=account.username;$("breadcrumb").textContent=titles[r];$("todayDate").textContent=dt.format(new Date());$("navDue").textContent=dashboard?(dashboard.stats.due_reviews+dashboard.stats.new):"–";document.querySelectorAll("[data-nav]").forEach(b=>{b.classList.toggle("active",b.dataset.nav===r);if(b.matches("button")){if(b.dataset.nav===r)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}});
+ if(r==="settings"){$("main").innerHTML=settingsPage();return}if(r==="scope"){$("main").innerHTML=scopePage();updateScopeControls();document.title="RecallForge · "+titles[r];return}if(!dashboard){$("main").innerHTML=header("오늘의 학습")+(loading?'<div class="card empty">데이터를 불러오는 중…</div>':notice(error)+'<button class="primary" data-action="retry">다시 연결</button>');return}
+ $("main").innerHTML=(r==="home"?home():r==="study"?study():r==="weak"?weakPage():statsPage());document.title="RecallForge · "+titles[r];
+}
+function advance(){if(busy||!session)return;if(session.result?.recorded||session.result?.practice)session.done++;else session.skipped++;session.index++;session.result=null;session.answer="";session.rating="good";session.attempt=uuid();session.started=Date.now();error="";render()}
+document.addEventListener("click",async e=>{
+ const b=e.target.closest("button,a[data-nav]");if(!b||b.disabled||busy)return;
+ if(b.dataset.action==="auth-switch"){authMode=authMode==="login"?"register":"login";authError="";render();return}
+ if(!account)return;
+ if(b.dataset.nav){e.preventDefault();navigate(b.dataset.nav);return}
+ if(b.dataset.subject){chosenSubject=b.dataset.subject;chosenTopics.clear();session=null;navigate("study");render();return}
+ if(b.dataset.weak){startStudy("",b.dataset.weak);return}
+ if(b.dataset.scopeQuiz){startStudy("",b.dataset.scopeQuiz,[],b.dataset.free==="true",1);return}
+ if(b.dataset.filter){filter=b.dataset.filter;render();return}
+ if(b.dataset.rating&&session){session.answer=$("answer").value;session.rating=b.dataset.rating;render();return}
+ switch(b.dataset.action){
+ case "start":case "pick":session=null;chosenSubject="";chosenTopics.clear();topicLoaded=false;navigate("study");render();break;
+ case "start-selected":startStudy(chosenSubject,"",[...chosenTopics],practice,questionLimit);break;
+ case "reload-topics":topicLoaded=false;loadTopics();break;
+ case "scope-reload":scopeLoaded=false;loadScopeQuestions();break;
+ case "scope-generate":await generateScope();break;
+ case "next":case "skip":advance();break;
+ case "retry":boot();break;
+ case "logout":
+   busy=true;try{await api("auth/logout",{method:"POST"});resetAccount();authError="";location.hash="home"}catch(e){error=e.message}finally{busy=false;render()}break;
+ case "delete-key":
+   if(!confirm("저장한 API 키를 삭제할까요?"))return;
+   busy=true;try{await api("account/api-key",{method:"DELETE"});account.api_key_saved=false;error="키를 삭제했습니다."}catch(e){error=e.message}finally{busy=false;render()}break;
+ }
+});
+document.addEventListener("change",e=>{
+ if(e.target.id==="subjectSelect"){chosenSubject=e.target.value;chosenTopics.clear();render()}
+ if(e.target.dataset.scopeTopic){if(e.target.checked){if(scopeSelected.size>=scopeData.max_topics){e.target.checked=false;return}scopeSelected.add(e.target.dataset.scopeTopic)}else scopeSelected.delete(e.target.dataset.scopeTopic);updateScopeControls();return}
+ if(e.target.id==="allowPartial"){updateScopeControls();return}
+ if(e.target.dataset.topic){if(e.target.checked)chosenTopics.add(e.target.dataset.topic);else chosenTopics.delete(e.target.dataset.topic);render()}
+ if(e.target.id==="limitSelect"){questionLimit=Number(e.target.value);render()}
+ if(e.target.id==="practiceSelect"){practice=e.target.value==="practice";render()}
+});
+document.addEventListener("submit",async e=>{
+ e.preventDefault();if(busy)return;
+ if(e.target.id==="pdfForm"){await analyzePdf();return;}
+ if(e.target.id==="authForm"){
+   const username=$("username").value,password=$("password").value;$("password").value="";
+   busy=true;authError="";render();
+   try{account=await api("auth/"+authMode,{method:"POST",body:JSON.stringify({username,password})});await refresh();location.hash=account.api_key_saved?"home":"settings"}
+   catch(err){authError=err.message;if(account){error=err.message;location.hash="settings"}}
+   finally{busy=false;render()}return;
+ }
+ if(e.target.id==="keyForm"){
+   const api_key=$("apiKey").value.trim();$("apiKey").value="";busy=true;error="";render();
+   try{await api("account/api-key",{method:"PUT",body:JSON.stringify({api_key})});account.api_key_saved=true;error="API 키 저장 완료."}
+   catch(err){error=err.message}finally{busy=false;render()}return;
+ }
+ if(e.target.id!=="answerForm"||!session||session.result)return;
+ const q=session.questions[session.index];session.answer=$("answer").value.trim();if(!session.answer)return;
+ busy=true;error="";render();
+ try{session.result=await api("reviews",{method:"POST",body:JSON.stringify({question_id:q.question_id,question_version:q.question_version,attempt_id:session.attempt,answer:session.answer,self_rating:session.rating,practice:session.practice,duration_ms:Math.min(86400000,Date.now()-session.started)})});topicLoaded=false;try{await refresh()}catch{}}
+ catch(err){error=err.message}finally{busy=false;render()}
+});
+window.addEventListener("hashchange",()=>{render();if(account&&route()==="study"&&!session)loadTopics();if(account&&route()==="scope")loadScopeQuestions();window.scrollTo(0,0)});
+async function boot(){
+ loading=true;error="";busy=true;authError="";render();
+ try{account=await api("auth/me");await refresh();if(!account.api_key_saved)location.hash="settings"}
+ catch(e){if(!account){authError=e.message==="로그인이 필요합니다."?"":e.message;}else{error=e.message}}
+ finally{loading=false;busy=false;render();if(account&&route()==="study"&&!session)loadTopics();if(account&&route()==="scope")loadScopeQuestions()}
+}
+// PDF scope UI: never persists document, API key, or scope in browser storage.
+let scopeData=null, scopeSelected=new Set(), scopeResults=null, scopeQuestions=[],
+    scopeLoaded=false, scopeNotice="", scopeTask="";
+async function loadScopeQuestions(){
+ if(!account||busy||scopeLoaded)return;
+ busy=true;render();
+ try{scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true}
+ catch(e){scopeNotice=e.message}
+ finally{busy=false;render()}
+}
+function scopePage(){
+ const mode=dashboard?.mode;
+ const disabled=busy||mode!=="test"||!account.api_key_saved;
+ const status=scopeTask?notice(scopeTask):notice(scopeNotice);
+ let html=header("PDF로 문제 만들기")+
+ '<article class="card account-card"><div class="card-header"><h2>학습 자료</h2></div>'+
+ (mode!=="test"?notice("신규 PDF 출제는 테스트 모드에서 지원합니다."):!account.api_key_saved?notice("설정에서 Upstage API 키를 먼저 등록하세요."):"")+
+ '<form id="pdfForm"><label class="answer-label" for="studyPdf">PDF 파일</label><input class="field" id="studyPdf" type="file" accept="application/pdf,.pdf" required '+(disabled?"disabled":"")+'>'+
+ '<label class="answer-label" for="scopePages">PDF 페이지 범위</label><input class="field" id="scopePages" type="text" maxlength="100" placeholder="예: 15-16 또는 1-3,5" '+(disabled?"disabled":"")+'>'+
+ '<p class="help">20MB 이하, 최대 10페이지. 비워 두면 10페이지 이하 문서 전체를 분석합니다.</p>'+
+ '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>선택한 페이지의 텍스트를 Upstage로 전송하고 분석 비용(최대 4회 호출)이 발생하는 데 동의합니다.</span></label>'+
+ '<div class="action-row"><button class="primary" type="submit" '+(disabled?"disabled":"")+'>범위 분석</button></div></form>'+status+'</article>';
+ if(scopeData){
+   const ts=scopeData.topics;
+   html+='<article class="card study-picker"><div class="card-header"><h2>출제할 주제</h2><span class="light-pill">'+ts.length+'개</span></div>'+
+     '<p class="help">분석한 PDF 페이지: '+esc(scopeData.selected_pages.join(", "))+' · 최대 '+scopeData.max_topics+'개 선택</p>'+
+     scopeData.warnings.map(w=>notice(w)).join("")+
+     '<div class="topic-list">'+(ts.length?ts.map(t=>'<label class="topic-option"><input type="checkbox" data-scope-topic="'+esc(t.topic_id)+'" '+(scopeSelected.has(t.topic_id)?"checked ":"")+
+       (busy||t.subject==="미분류"?"disabled":"")+'><span class="topic-name"><strong>'+esc(t.subject)+'</strong> · '+esc(t.topic)+'<small class="help"> · PDF '+esc(t.pages.join(", "))+'쪽</small></span></label>').join(""):notice("확인된 주제가 없습니다."))+'</div>'+
+     (scopeData.status==="partial"?'<label class="topic-option"><input type="checkbox" id="allowPartial" '+(busy?"disabled":"")+'><span>일부 범위가 제외된 것을 확인했습니다. 검증된 주제만 출제합니다.</span></label>':"")+
+     '<p class="help">주제별 최대 1문제. 기준 자료에 근거가 없거나 검증에 실패하면 생성하지 않습니다.</p>'+
+     '<div class="action-row"><span id="scopeCount" class="help"></span><button id="scopeGenerate" class="primary" data-action="scope-generate" '+(disabled||!scopeSelected.size||scopeData.status==="partial"?"disabled":"")+'>문제 생성</button></div></article>';
+ }
+ if(scopeResults){
+   const statusText={created:"생성",reused:"기존 문항 배정",already_processed:"처리 완료",blocked:"검토 필요",skipped:"근거 부족"};
+   html+='<article class="card"><div class="card-header"><h2>생성 결과</h2></div>'+
+     scopeResults.warnings.map(w=>notice(w)).join("")+
+     scopeResults.topics.map(t=>'<div class="weak-item"><div class="weak-details"><strong>'+esc(t.topic)+'</strong><small>'+esc(statusText[t.outcome]||t.outcome)+'</small></div></div>').join("")+'</article>';
+ }
+ html+='<article class="card"><div class="card-header"><h2>내 PDF 복습 문제</h2><button class="text-link" data-action="scope-reload" '+(busy?"disabled":"")+'>새로고침</button></div>'+
+   (scopeQuestions.length?scopeQuestions.map(q=>'<article class="weak-item" style="display:block"><p><strong>'+esc(q.subject)+' · '+esc(q.scope_topic)+'</strong></p><p>'+esc(q.question_text)+'</p><p class="help">원문 '+esc(q.evidence_pages.join(", "))+'쪽 · '+(q.review_status==="draft"?"검토 전":"승인됨")+'</p><div class="action-row"><button class="secondary" data-scope-quiz="'+esc(q.question_id)+'">복습</button><button class="text-link" data-scope-quiz="'+esc(q.question_id)+'" data-free="true">자유 복습</button></div></article>').join(""):notice("아직 PDF 범위에서 만든 문제가 없습니다."))+'</article>';
+ return html;
+}
+function updateScopeControls(){
+ const button=$("scopeGenerate"),count=$("scopeCount");if(!button||!scopeData)return;
+ const n=scopeSelected.size;
+ if(count)count.textContent=n+"개 선택 · Chat 최대 "+(1+2*n)+"회, 임베딩 최대 1회";
+ button.disabled=busy||!n||dashboard?.mode!=="test"||!account?.api_key_saved||
+     (scopeData.status==="partial"&&!$("allowPartial")?.checked);
+}
+async function analyzePdf(){
+ const file=$("studyPdf").files[0],pages=$("scopePages").value.trim();
+ if(!file||!$("pdfConsent").checked)return;
+ if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
+ busy=true;scopeTask="학습 범위 분석 중…";scopeNotice="";scopeData=null;scopeSelected.clear();scopeResults=null;render();
+ try{
+   const params=new URLSearchParams({pages,confirmed:"true"});
+   scopeData=await api("scope/analyze?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
+   scopeNotice="범위 분석 완료 · "+scopeData.api_calls+"회 호출";
+ }catch(e){scopeNotice=e.message}
+ finally{busy=false;scopeTask="";render()}
+}
+async function generateScope(){
+ if(!scopeData||!scopeSelected.size||busy)return;
+ const ids=[...scopeSelected],partial=!!$("allowPartial")?.checked;
+ if(scopeData.status==="partial"&&!partial)return;
+ if(!confirm("선택한 "+ids.length+"개 주제로 문제를 생성할까요? 본인 API 키로 검색·검수 비용이 발생합니다.\nChat 최대 "+(1+2*ids.length)+"회, 임베딩 최대 1회"))return;
+ busy=true;scopeTask="검색 및 문제 생성·검수 중…";scopeNotice="";scopeResults=null;render();
+ try{
+   scopeResults=await api("scope/generate",{method:"POST",body:JSON.stringify({scope_id:scopeData.scope_id,topic_ids:ids,allow_partial:partial,confirmed:true})});
+   scopeNotice="문제 생성 완료";
+   topicLoaded=false;
+   scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true;
+   await refresh();
+ }catch(e){scopeNotice=e.message}
+ finally{busy=false;scopeTask="";scopeSelected.clear();render()}
+}
+boot();

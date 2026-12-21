@@ -1,0 +1,167 @@
+{
+  "schema_version": "recallforge-retrieval-plan-v1",
+  "scope_schema_version": "recallforge-scope-v1",
+  "prompt_version": "scope-query-rewrite-v1",
+  "collection": "study",
+  "scope_status": "partial",
+  "query_embedding_model": "solar-embedding-2-query",
+  "passage_embedding_model": "solar-embedding-2-passage",
+  "dimensions": 1024,
+  "model": "solar-mini-4-5",
+  "api_calls": 1,
+  "usage": {
+    "prompt_tokens": 891,
+    "completion_tokens": 323
+  },
+  "rejected_rewrites": {},
+  "warnings": [],
+  "skipped_topics": [],
+  "topics": [
+    {
+      "topic_id": "t_156e377b9ccb7db3cb1df7c6",
+      "subject": "민법",
+      "topic": "공로 부지의 소유권 행사와 권리남용",
+      "scope_pages": [
+        15
+      ],
+      "queries": [
+        {
+          "query": "민법 공로 부지의 소유권 행사와 권리남용",
+          "kind": "lexical"
+        },
+        {
+          "query": "민법 공로 부지의 소유권 행사와 권리남용 | 공로 부지 소유권 행사와 권리남용",
+          "kind": "llm_rewrite"
+        },
+        {
+          "query": "민법 공로 부지의 소유권 행사와 권리남용 | 공로 통행 소유권 행사 권리남용 요건",
+          "kind": "llm_rewrite"
+        }
+      ],
+      "top_k": 5,
+      "eligible_only": true
+    },
+    {
+      "topic_id": "t_816904c4fea6741e13a28f8e",
+      "subject": "민법",
+      "topic": "시효완성 후 채무승인과 시효이익 포기 추정",
+      "scope_pages": [
+        15
+      ],
+      "queries": [
+        {
+          "query": "민법 시효완성 후 채무승인과 시효이익 포기 추정",
+          "kind": "lexical"
+        },
+        {
+          "query": "민법 시효완성 후 채무승인과 시효이익 포기 추정 | 시효완성 후 채무승인과 시효이익 포기 추정",
+          "kind": "llm_rewrite"
+        },
+        {
+          "query": "민법 시효완성 후 채무승인과 시효이익 포기 추정 | 시효이익 포기 추정 채무승인",
+          "kind": "llm_rewrite"
+        }
+      ],
+      "top_k": 5,
+      "eligible_only": true
+    },
+    {
+      "topic_id": "t_cbfda7a1bb6042e6715fb2a5",
+      "subject": "민법",
+      "topic": "최고 후 6개월 내 채무승인과 시효중단",
+      "scope_pages": [
+        15
+      ],
+      "queries": [
+        {
+          "query": "민법 최고 후 6개월 내 채무승인과 시효중단 민법 제174조",
+          "kind": "lexical"
+        },
+        {
+          "query": "민법 최고 후 6개월 내 채무승인과 시효중단 | 최고 후 6개월 내 채무승인과 시효중단",
+          "kind": "llm_rewrite"
+        },
+        {
+          "query": "민법 최고 후 6개월 내 채무승인과 시효중단 | 민법 제174조 최고 시효중단 채무승인",
+          "kind": "llm_rewrite"
+        }
+      ],
+      "top_k": 5,
+      "eligible_only": true
+    },
+    {
+      "topic_id": "t_8ee8f685834537d4807262a8",
+      "subject": "민법",
+      "topic": "피압류채권 부존재 시 압류집행과 집행채권 소멸시효 중단",
+      "scope_pages": [
+        15
+      ],
+      "queries": [
+        {
+          "query": "민법 피압류채권 부존재 시 압류집행과 집행채권 소멸시효 중단",
+          "kind": "lexical"
+        },
+        {
+          "query": "민법 피압류채권 부존재 시 압류집행과 집행채권 소멸시효 중단 | 피압류채권 부존재 시 압류집행과 집행채권 소멸시효 중단",
+          "kind": "llm_rewrite"
+        },
+        {
+          "query": "민법 피압류채권 부존재 시 압류집행과 집행채권 소멸시효 중단 | 압류 집행채권 소멸시효 중단",
+          "kind": "llm_rewrite"
+        }
+      ],
+      "top_k": 5,
+      "eligible_only": true
+    },
+    {
+      "topic_id": "t_cb54bd1d273e65c2c6bf8be3",
+      "subject": "민법",
+      "topic": "소유권에 기한 방해배제청구권의 방해 개념과 제거 청구",
+      "scope_pages": [
+        16
+      ],
+      "queries": [
+        {
+          "query": "민법 소유권에 기한 방해배제청구권의 방해 개념과 제거 청구 손해",
+          "kind": "lexical"
+        },
+        {
+          "query": "민법 소유권에 기한 방해배제청구권의 방해 개념과 제거 청구 | 소유권에 기한 방해배제청구권의 방해 개념과 제거 청구",
+          "kind": "llm_rewrite"
+        },
+        {
+          "query": "민법 소유권에 기한 방해배제청구권의 방해 개념과 제거 청구 | 방해배제청구권 방해 제거 청구 손해",
+          "kind": "llm_rewrite"
+        }
+      ],
+      "top_k": 5,
+      "eligible_only": true
+    },
+    {
+      "topic_id": "t_95a0145ba406c9abe3cccbd2",
+      "subject": "민법",
+      "topic": "채무승인과 묵시적 시효이익 포기",
+      "scope_pages": [
+        16
+      ],
+      "queries": [
+        {
+          "query": "민법 채무승인과 묵시적 시효이익 포기",
+          "kind": "lexical"
+        },
+        {
+          "query": "민법 채무승인과 묵시적 시효이익 포기 | 채무승인과 묵시적 시효이익 포기",
+          "kind": "llm_rewrite"
+        },
+        {
+          "query": "민법 채무승인과 묵시적 시효이익 포기 | 묵시적 채무승인 시효이익 포기",
+          "kind": "llm_rewrite"
+        }
+      ],
+      "top_k": 5,
+      "eligible_only": true
+    }
+  ],
+  "total_queries": 18,
+  "note": "아직 검색하지 않았습니다. 활성 corpus 및 과목별 출제 가능 청크에서 검색 후 근거 검증이 필요합니다."
+}

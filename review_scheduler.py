@@ -110,6 +110,33 @@ CREATE INDEX IF NOT EXISTS weak_assignments_parent_idx
 ON recallforge.weak_question_assignments(user_id,mode,parent_question_id,parent_fingerprint)
 """
 
+# A scope-derived question may be attached to multiple chosen PDF topics and
+# never requires a fake parent question. Both assignment sources grant access.
+CREATE_SCOPE_ASSIGNMENTS = """
+CREATE TABLE IF NOT EXISTS recallforge.scope_question_assignments (
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK (mode IN ('study','test')),
+    question_id TEXT NOT NULL REFERENCES recallforge.questions(question_id),
+    topic_id TEXT NOT NULL,
+    scope_topic TEXT NOT NULL,
+    collection TEXT NOT NULL,
+    corpus_id TEXT NOT NULL,
+    scope_pages INTEGER[] NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(user_id,mode,topic_id,question_id)
+)
+"""
+CREATE_SCOPE_ASSIGNMENT_INDEX = """
+CREATE INDEX IF NOT EXISTS scope_assignments_user_idx
+ON recallforge.scope_question_assignments(user_id,mode,collection,corpus_id,question_id)
+"""
+CREATE_PERSONAL_MEMBERSHIPS = """
+CREATE OR REPLACE VIEW recallforge.personal_question_memberships AS
+SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.weak_question_assignments
+UNION
+SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.scope_question_assignments
+"""
+
 CREATE_CARD_INDEX = """
 CREATE INDEX IF NOT EXISTS review_cards_due_idx
 ON recallforge.review_cards(user_id,mode,collection,corpus_id,due_at)
@@ -281,7 +308,8 @@ def next_schedule(previous: dict | None, card_id: int, rating: str,
 
 def init_review_tables(conn) -> None:
     for statement in (CREATE_USERS, CREATE_CARDS, CREATE_CARD_INDEX, CREATE_EVENTS, CREATE_EVENT_INDEX,
-                      ADD_QUESTION_SCOPE, CREATE_WEAK_ASSIGNMENTS, CREATE_WEAK_ASSIGNMENT_INDEX):
+                      ADD_QUESTION_SCOPE, CREATE_WEAK_ASSIGNMENTS, CREATE_WEAK_ASSIGNMENT_INDEX,
+                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PERSONAL_MEMBERSHIPS):
         conn.execute(statement)
 
 
@@ -310,7 +338,7 @@ def check_question_access(conn, row: dict, user: str, mode: str) -> None:
     if row.get("question_scope") != "personal":
         raise ValueError("알 수 없는 문제 공개 범위입니다.")
     member = conn.execute("""
-        SELECT 1 AS allowed FROM recallforge.weak_question_assignments
+        SELECT 1 AS allowed FROM recallforge.personal_question_memberships
         WHERE user_id=%s AND mode=%s AND question_id=%s AND collection=%s AND corpus_id=%s
     """, (user, mode, row["question_id"], row["collection"], row["corpus_id"])).fetchone()
     if not member:
@@ -323,7 +351,7 @@ def read_cards(conn, collection: str, corpus: str, user: str, mode: str,
     where = ["q.collection=%s", "q.corpus_id=%s", check,
              "c.eligible_for_auto_quiz", "NOT c.needs_review",
              """(q.question_scope='shared' OR (q.question_scope='personal' AND EXISTS (
-                 SELECT 1 FROM recallforge.weak_question_assignments a
+                 SELECT 1 FROM recallforge.personal_question_memberships a
                  WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
                  AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))"""]
     params = [user, mode, collection, corpus, user, mode]
