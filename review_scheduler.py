@@ -85,6 +85,31 @@ CREATE TABLE IF NOT EXISTS recallforge.review_cards (
     CHECK(due_at>last_review_at)
 )
 """
+# Personal variants live in the ordinary questions table but require explicit
+# assignment to a learner AND mode. Existing questions migrate to shared.
+ADD_QUESTION_SCOPE = """
+ALTER TABLE recallforge.questions ADD COLUMN IF NOT EXISTS question_scope TEXT
+NOT NULL DEFAULT 'shared' CHECK (question_scope IN ('shared','personal'))
+"""
+CREATE_WEAK_ASSIGNMENTS = """
+CREATE TABLE IF NOT EXISTS recallforge.weak_question_assignments (
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK (mode IN ('study','test')),
+    question_id TEXT NOT NULL REFERENCES recallforge.questions(question_id),
+    parent_question_id TEXT NOT NULL REFERENCES recallforge.questions(question_id),
+    parent_fingerprint TEXT NOT NULL,
+    collection TEXT NOT NULL,
+    corpus_id TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(user_id,mode,question_id),
+    CHECK(question_id<>parent_question_id)
+)
+"""
+CREATE_WEAK_ASSIGNMENT_INDEX = """
+CREATE INDEX IF NOT EXISTS weak_assignments_parent_idx
+ON recallforge.weak_question_assignments(user_id,mode,parent_question_id,parent_fingerprint)
+"""
+
 CREATE_CARD_INDEX = """
 CREATE INDEX IF NOT EXISTS review_cards_due_idx
 ON recallforge.review_cards(user_id,mode,collection,corpus_id,due_at)
@@ -255,7 +280,8 @@ def next_schedule(previous: dict | None, card_id: int, rating: str,
 
 
 def init_review_tables(conn) -> None:
-    for statement in (CREATE_USERS, CREATE_CARDS, CREATE_CARD_INDEX, CREATE_EVENTS, CREATE_EVENT_INDEX):
+    for statement in (CREATE_USERS, CREATE_CARDS, CREATE_CARD_INDEX, CREATE_EVENTS, CREATE_EVENT_INDEX,
+                      ADD_QUESTION_SCOPE, CREATE_WEAK_ASSIGNMENTS, CREATE_WEAK_ASSIGNMENT_INDEX):
         conn.execute(statement)
 
 
@@ -276,12 +302,31 @@ def check_status(row: dict, mode: str) -> None:
         raise ValueError("승인된 문제만 학습에 사용합니다. 미승인 문제는 --test로 개발 테스트하세요.")
 
 
+def check_question_access(conn, row: dict, user: str, mode: str) -> None:
+    """Enforce local assignment scope; the eventual API must additionally authenticate."""
+    check_status(row, mode)
+    if row.get("question_scope", "shared") == "shared":
+        return
+    if row.get("question_scope") != "personal":
+        raise ValueError("알 수 없는 문제 공개 범위입니다.")
+    member = conn.execute("""
+        SELECT 1 AS allowed FROM recallforge.weak_question_assignments
+        WHERE user_id=%s AND mode=%s AND question_id=%s AND collection=%s AND corpus_id=%s
+    """, (user, mode, row["question_id"], row["collection"], row["corpus_id"])).fetchone()
+    if not member:
+        raise ValueError("이 사용자/모드에 배정되지 않은 개인화 문제입니다.")
+
+
 def read_cards(conn, collection: str, corpus: str, user: str, mode: str,
                subject: str | None = None) -> list[dict]:
     check = "q.review_status IN ('approved','draft')" if mode == "test" else "q.review_status='approved'"
     where = ["q.collection=%s", "q.corpus_id=%s", check,
-             "c.eligible_for_auto_quiz", "NOT c.needs_review"]
-    params = [user, mode, collection, corpus]
+             "c.eligible_for_auto_quiz", "NOT c.needs_review",
+             """(q.question_scope='shared' OR (q.question_scope='personal' AND EXISTS (
+                 SELECT 1 FROM recallforge.weak_question_assignments a
+                 WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
+                 AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))"""]
+    params = [user, mode, collection, corpus, user, mode]
     if subject:
         where.append("q.subject=%s")
         params.append(subject)
@@ -296,6 +341,8 @@ def due_rows(rows: list[dict], at: datetime, limit: int, new_limit: int) -> list
     due = [r for r in rows if r["learner_due_at"] is not None and r["learner_due_at"] <= at]
     due.sort(key=lambda r: (r["learner_due_at"], r["question_id"]))
     new = [r for r in rows if r["learner_due_at"] is None]
+    # Targeted new cards supplement existing due reviews, before generic new cards.
+    new.sort(key=lambda r: r.get("question_scope", "shared") != "personal")
     return (due + new[:new_limit])[:limit]
 
 
@@ -305,6 +352,7 @@ def public_question(row: dict) -> dict:
         "question_id": row["question_id"], "subject": row["subject"],
         "question_text": row["question_text"], "difficulty": row["difficulty"],
         "question_status": row["review_status"],
+        "question_scope": row.get("question_scope", "shared"),
         "queue_type": "new" if row["learner_due_at"] is None else "review",
         "due_at_kst": local_time(row["learner_due_at"]),
         "last_rating": row["last_rating"],
@@ -374,7 +422,7 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     FastAPI server should call evaluate_answer and then this function itself.
     """
     verify_user(user)
-    check_status(row, mode)
+    check_question_access(conn, row, user, mode)
     verdict = evaluation["verdict"]
     rating = choose_rating(verdict, self_rating)
     if (rating is None or evaluation["question_issue"] != "none"
@@ -401,7 +449,7 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     if existing:
         return {**existing, "idempotent_replay": True}
     current = fetch_question(conn, row["collection"], row["corpus_id"], row["question_id"], lock=True)
-    check_status(current, mode)
+    check_question_access(conn, current, user, mode)
     if input_hash(current) != input_hash(row):
         raise RuntimeError("채점 중 원본 문제가 변경되었습니다. 복습 기록을 저장하지 않습니다.")
     if preflight(current) is not None:
@@ -529,7 +577,7 @@ def grade_and_record(client, model: str, row: dict, user: str, mode: str, answer
             return {**existing, "idempotent_replay": True}
         if active_corpus(conn, row["collection"]) != row["corpus_id"]:
             raise RuntimeError("활성 자료 버전이 변경되었습니다.")
-        check_status(row, mode)
+        check_question_access(conn, row, user, mode)
         check_due(user_card(conn, user, mode, row), now_utc(), early)
     evaluation = evaluate_answer(client, model, row, answer, allow_draft=(mode == "test"))
     print("판정:", evaluation["verdict"])
@@ -621,7 +669,7 @@ def main() -> int:
                 return 0
             if args.command == "review":
                 row = fetch_question(conn, args.collection, corpus, args.question_id)
-                check_status(row, mode)
+                check_question_access(conn, row, args.user, mode)
                 existing = (get_existing_event(conn, args.attempt_id, args.user, mode, args.collection,
                            args.question_id, args.answer) if args.attempt_id else None)
                 if existing:

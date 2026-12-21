@@ -428,7 +428,8 @@ def select_chunks(conn,collection: str,corpus: str,model: str,subject: str|None,
       FROM recallforge.study_chunks c
       LEFT JOIN (
         SELECT collection,corpus_id,chunk_id,count(*) AS n
-        FROM recallforge.questions WHERE review_status<>'rejected'
+        FROM recallforge.questions AS base WHERE review_status<>'rejected'
+          AND COALESCE(to_jsonb(base)->>'question_scope','shared')='shared'
         GROUP BY collection,corpus_id,chunk_id
       ) q ON q.collection=c.collection AND q.corpus_id=c.corpus_id AND q.chunk_id=c.chunk_id
       LEFT JOIN recallforge.question_generation_attempts a
@@ -458,7 +459,8 @@ def balanced_order(chunks: list[dict]) -> list[dict]:
 def existing_questions(conn,collection,corpus,chunk_id):
     return conn.execute("""
         SELECT question_text,answer,review_status
-        FROM recallforge.questions WHERE collection=%s AND corpus_id=%s AND chunk_id=%s
+        FROM recallforge.questions AS base WHERE collection=%s AND corpus_id=%s AND chunk_id=%s
+          AND COALESCE(to_jsonb(base)->>'question_scope','shared')='shared'
         ORDER BY question_id
     """,(collection,corpus,chunk_id)).fetchall()
 
@@ -484,8 +486,9 @@ def save_questions(conn,collection,corpus,chunk_id,model,requested,valid,per_chu
     if not c or not c["eligible_for_auto_quiz"] or c["needs_review"]:
         raise RuntimeError("생성 중 청크 검토 상태가 변경되었습니다. 저장하지 않습니다.")
     count=conn.execute("""
-        SELECT count(*) AS n FROM recallforge.questions
+        SELECT count(*) AS n FROM recallforge.questions AS base
         WHERE collection=%s AND corpus_id=%s AND chunk_id=%s AND review_status<>'rejected'
+          AND COALESCE(to_jsonb(base)->>'question_scope','shared')='shared'
     """,(collection,corpus,chunk_id)).fetchone()["n"]
     remain=max(0,per_chunk-count)
     saved=[]
@@ -577,7 +580,8 @@ def list_questions(conn,collection:str,corpus:str,subject:str|None,status:str,li
     params.append(limit)
     sql="""
        SELECT q.question_id,q.subject,q.question_text,q.answer,q.concept,q.difficulty,
-              q.explanation,q.evidence,q.evidence_pages,s.source,q.review_status
+              q.explanation,q.evidence,q.evidence_pages,s.source,q.review_status,
+              COALESCE(to_jsonb(q)->>'question_scope','shared') AS question_scope
        FROM recallforge.questions q
        JOIN recallforge.study_chunks s ON
          s.collection=q.collection AND s.corpus_id=q.corpus_id AND s.chunk_id=q.chunk_id
