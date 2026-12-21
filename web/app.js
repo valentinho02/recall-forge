@@ -45,7 +45,16 @@ async function api(path,options={}){
  return data;
 }
 async function refresh(){dashboard=await api("dashboard");$("modeLabel").textContent=dashboard.mode==="test"?"테스트 모드":"학습 모드";}
-function navigate(to){if(!titles[to])to="home";error="";if(location.hash==="#"+to){render()}else location.hash=to;if(to==="study"&&!session)loadTopics();if(to==="scope")loadScopeQuestions();if(to==="personal")loadPersonal()}
+function navigate(to){
+ if(!titles[to])to="home";error="";
+ // A changed route is rendered/loaded only by hashchange, avoiding duplicate
+ // renders that could discard a newly selected PDF while the page is loading.
+ if(location.hash!=="#"+to){location.hash=to;return}
+ render();
+ if(to==="study"&&!session)loadTopics();
+ if(to==="scope")loadScopeQuestions();
+ if(to==="personal")loadPersonal();
+}
 function metric(label,value,unit,caption,icon){return '<article class="metric"><div class="metric-top"><span>'+esc(label)+'</span><span class="metric-icon" aria-hidden="true">'+icon+'</span></div><div class="metric-value">'+esc(value)+(unit?'<span>'+esc(unit)+'</span>':'')+'</div>'+(caption?'<p class="metric-caption">'+esc(caption)+'</p>':'')+'</article>'}
 function accuracy(s){return s.accuracy===null?"–":Math.round(s.accuracy*100)}
 function metrics(s){return '<div class="grid metrics">'+metric("복습 대기",s.due_reviews,"문제","","◷")+metric("신규 문제",s.new,"문제","","＋")+metric("정답률",accuracy(s),s.accuracy===null?"":"%","누적 "+s.review_count+"회","◎")+'</div>'}

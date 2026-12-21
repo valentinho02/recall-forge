@@ -14,15 +14,15 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
   });
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const port=server.address().port;
-  let browser;
+  let browser,page;
   try{
     browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
-    const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
+    page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
     let generated=false, analyzed=false, queue=false, approved=false, errors=[];
-    page.on("pageerror",e=>errors.push(e.message));
+    page.on("pageerror",e=>{errors.push(e.message);console.error("pageerror",e.message)});
     page.on("dialog",d=>d.accept());
     await page.route("**/api/**",async route=>{
-      const request=route.request(),u=new URL(request.url());let data;
+      const request=route.request(),u=new URL(request.url());let data; console.log(request.method(),u.pathname);
       switch(u.pathname){
         case "/api/auth/me":data={username:"inho",api_key_saved:true};break;
         case "/api/dashboard":data={mode:"study",stats,activity:[{count:0}],weak_questions:[],history:[]};break;
@@ -52,10 +52,17 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     });
     await page.goto("http://127.0.0.1:"+port);
     await page.getByRole("button",{name:"문제 만들기",exact:true}).click();
+    // Wait for initial history loading; setInputFiles can set disabled inputs,
+    // unlike a human user, and a pending render would discard the selected file.
+    await page.waitForFunction(()=>{const el=document.getElementById("studyPdf");return el&&!el.disabled});
     await page.locator("#studyPdf").setInputFiles({name:"study.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
     await page.locator("#scopePages").fill("15-16");
     await page.locator("#pdfConsent").check();
+    assert.equal(await page.locator("#studyPdf").evaluate(el=>el.files.length),1);
+    assert.equal(await page.locator("#scopePages").inputValue(),"15-16");
+    const analyzedResponse=page.waitForResponse(r=>r.url().includes("/api/scope/analyze"),{timeout:10000});
     await page.getByRole("button",{name:"범위 분석",exact:true}).click();
+    const ar=await analyzedResponse;assert.equal(ar.status(),200);
     await page.locator("[data-scope-topic]").check();
     assert.equal(await page.locator("#scopeGenerate").isDisabled(),true);
     await page.locator("#allowPartial").check();
@@ -72,5 +79,5 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     await page.locator(".question").waitFor(); assert((await page.locator(".question").textContent()).includes("기간은"));
     assert(queue);assert.deepStrictEqual(errors,[]);
     console.log("Mobile browser flow: PDF + scope confirmation + generation + exact quiz OK");
-  }finally{if(browser)await browser.close();server.close();}
+  }catch(e){if(page)console.error("Screen:",(await page.locator("body").innerText()).slice(0,2500));throw e}finally{if(browser)await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});
