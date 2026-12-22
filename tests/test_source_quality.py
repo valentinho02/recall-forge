@@ -2,7 +2,7 @@ import copy
 import unittest
 
 from answer_evaluator import preflight
-from quality_improvement import plan, reviewed_display
+from quality_improvement import plan, reviewed_display, approval_state, pending_sources
 from question_generator import candidate_ranges, valid_candidate, CandidateError, compact, formula_text_safe
 from rag_question_generator import fuse_results
 from source_quality import KEY, sha, eligible_sql
@@ -53,6 +53,38 @@ class SourceQualityTests(unittest.TestCase):
         broken=copy.deepcopy(fixed);broken["metadata"][KEY]["ranges"][0]["end"] -= 1
         self.assertFalse(candidate_ranges(broken))
         self.assertFalse(candidate_ranges({**fixed,"content":fixed["content"]+"x"}))
+    def test_cumulative_upgrade_and_approval(self):
+        row,pack,evidence=fixture()
+        second="일정한 온도에서 기체의 압력과 부피의 곱은 일정하다는 관계가 성립한다."
+        row["content"] += "\n"+second
+        item=pack["items"][0]
+        item["content_sha256"]=sha(row["content"])
+        a=row["content"].index(second);b=a+len(second)
+        answer="일정한 온도";x=a+second.index(answer)
+        next_item={**item,"start":a,"end":b,"span_sha256":sha(second),
+                   "answer_start":x,"answer_end":x+len(answer),"concept":"온도"}
+        v2={**pack,"items":[item,next_item]}
+        prior=plan([row],"fixture-corpus","study",pack)[0]
+        after,_,cards=plan(prior,"fixture-corpus","study",v2)
+        self.assertEqual(len(candidate_ranges(after[0])),2)
+        self.assertEqual(len(cards),2)
+        self.assertEqual(pending_sources(after),[])
+        self.assertEqual(len(pending_sources([row])),1)
+        with self.assertRaises(ValueError):
+            plan(after,"fixture-corpus","study",pack)
+        foreign=copy.deepcopy(prior)
+        foreign[0]["metadata"][KEY]["extra"]="unknown"
+        with self.assertRaises(ValueError):
+            plan(foreign,"fixture-corpus","study",v2)
+        planned=cards[0]
+        stored={**after[0],**planned,"question_scope":"shared"}
+        self.assertEqual(approval_state(stored,planned),"ready")
+        self.assertEqual(approval_state({**stored,"review_status":"approved"},planned),"already_approved")
+        self.assertEqual(approval_state({**stored,"review_status":"rejected"},planned),"rejected")
+        self.assertEqual(approval_state({**stored,"question_scope":"personal"},planned),"different_or_personal")
+        self.assertEqual(approval_state({**stored,"answer":"changed"},planned),"different_or_personal")
+        self.assertEqual(approval_state({**stored,"metadata":{}},planned),"source_preflight_failed")
+
     def test_rejected_quote_in_explanation_not_grounding(self):
         # Synthetic proposition, not a legal assertion.
         proposition="채무자가 특정 행위를 했다는 사정만으로 권리를 포기한 것으로 추정된다."

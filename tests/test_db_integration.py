@@ -67,6 +67,13 @@ class DBIntegration(unittest.TestCase):
                 self.assertEqual(len(read_cards(conn,collection,corpus,user.user_id,"test")),1)
                 self.assertEqual(len(read_cards(conn,collection,corpus,user.user_id,"study")),0)
                 self.assertEqual(conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()["n"],0)
+            args.command="approve";args.subject="화학"
+            self.assertEqual(run(args)["approved_now"],1)
+            self.assertEqual(run(args)["approved_now"],0)
+            with db_connect() as conn:
+                self.assertEqual(len(read_cards(conn,collection,corpus,user.user_id,"study")),1)
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()["n"],0)
+
     def test_real_vector_db_personal_approval_and_fsrs(self):
         if urlsplit(URL).path != "/recallforge_ci":
             self.fail("Integration test requires the disposable recallforge_ci database")
