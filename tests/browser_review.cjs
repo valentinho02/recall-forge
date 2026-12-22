@@ -28,13 +28,13 @@ const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 
   browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
   page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
   const errors=[],requests=[];let failTopics=false;
-  page.on("pageerror",e=>errors.push(e.message));
+  page.on("pageerror",e=>{errors.push(e.message);console.error("pageerror",e.message)});
   await page.route("**/api/**",async route=>{
     const req=route.request(),u=new URL(req.url());let data;
     requests.push(u.pathname);
     switch(u.pathname){
     case "/api/auth/me":data={username:"fixture",api_key_saved:true};break;
-    case "/api/dashboard":data={mode:"study",stats,subject_catalog:catalog,activity:[{count:0}],weak_questions:[],history:[]};break;
+    case "/api/dashboard":data={mode:"study",stats,subject_catalog:catalog,activity:Array.from({length:7},(_,i)=>({day:"2026-12-"+String(16+i),count:0})),weak_questions:[],history:[]};break;
     case "/api/topics":
       if(failTopics){failTopics=false;await route.fulfill({status:503,json:{detail:"일시적인 연결 오류"}});return;}
       data={topics,subjects:catalog};break;
