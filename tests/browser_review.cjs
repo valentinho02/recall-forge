@@ -13,7 +13,7 @@ const stats={due_reviews:0,new:2,review_count:0,accuracy:null,available_question
  {subject:"물리",available_questions:1,new:0,due_reviews:0,accuracy:null}]};
 const topics=[{id:T,subject:"민법",name:"민법총칙",total:2,due:0,new:2,future:0},
  {id:P,subject:"물리",name:"운동 법칙",total:1,due:0,new:0,future:1}];
-const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 가속도의 곱이다.",question_status:"approved",queue_type:"review",difficulty:"medium",question_version:T};
+const q={question_id:"q_physics",subject:"물리",question_text:String.raw`힘은 ____과 가속도의 곱이다. 알짜힘 mg - kv = ma 이고, (mg-kv_{t}=0)인 경우 v_{t} = \frac{mg}{k} 이다. 낙하 속도는 v = v_{t}(1−e^{−\frac{k}{m}t}) 이다.`,question_status:"approved",queue_type:"review",difficulty:"medium",question_version:T};
 (async()=>{
  const server=http.createServer((req,res)=>{
   const name=req.url==="/"? "index.html":req.url.slice(1).split("?")[0];
@@ -45,8 +45,8 @@ const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 
       data={questions:[q]};break;
     case "/api/reviews":
       assert.equal(req.postDataJSON().practice,true);
-      assert.equal(req.postDataJSON().answer,"질량");
-      data={verdict:"correct",reference_answer:"질량",reason:"의미 일치",feedback:"",practice:true,recorded:false};break;
+      assert.equal(req.postDataJSON().answer,String.raw`질량 (m = \frac{F}{a})`);
+      data={verdict:"correct",reference_answer:"질량",reason:String.raw`F=ma 이므로 m = \frac{F}{a}`,feedback:String.raw`a = \frac{dv}{dt}`,practice:true,recorded:false};break;
     case "/api/personal":case "/api/scope/questions":data={questions:[]};break;
     default:throw Error("Unexpected route "+u.pathname);
     }
@@ -77,9 +77,32 @@ const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 
   await page.locator('[data-action="start-selected"]').click();
   await page.locator(".question").waitFor();
   assert((await page.locator(".question").innerText()).includes("가속도"));
-  await page.locator("#answer").fill("질량");
+  // Native MathML on the actual quiz, not literal TeX or a screenshot.
+  const math=page.locator(".question math");
+  assert(await math.count()>2);
+  assert.equal(await page.locator(".question .blank").count(),1);
+  assert(await page.locator(".question msub").count()>=3);
+  assert(await page.locator(".question msup").count()>=1);
+  assert(await page.locator(".question mfrac").count()>=2);
+  assert(!(await page.locator(".question").innerText()).includes("v_{t}"));
+  const fraction=await page.locator(".question mfrac").first().evaluate(el=>{
+    const [a,b]=Array.from(el.children).map(x=>x.getBoundingClientRect());
+    return {ns:el.namespaceURI,stacked:a.bottom<=b.top+2,dx:Math.abs(a.x+a.width/2-b.x-b.width/2)};
+  });
+  assert.equal(fraction.ns,"http://www.w3.org/1998/Math/MathML");
+  assert(fraction.stacked&&fraction.dx<4,JSON.stringify(fraction));
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.locator("#answer").fill(String.raw`질량 (m = \frac{F}{a})`);
   await page.getByRole("button",{name:"채점하기",exact:true}).click();
   await page.getByText("자유 복습 · 복습 주기 유지",{exact:true}).waitFor();
+  assert(await page.locator("#gradeFeedback mfrac").count()>=3);
+  // Validate chemical scripts and injection escaping in the running renderer.
+  const chemistry=await page.evaluate(()=>{
+    const container=document.createElement("div");
+    container.innerHTML=RecallMath.render(String.raw`H2O, CO_{2}, Ca^{2+}, <img src=x onerror=alert(1)>`,"화학");
+    return {sub:container.querySelectorAll("math msub").length,sup:container.querySelectorAll("math msup").length,img:container.querySelectorAll("img").length};
+  });
+  assert.deepStrictEqual(chemistry,{sub:2,sup:1,img:0});
   await page.getByRole("button",{name:"다음 문제",exact:true}).click();
   await page.getByText("1문제 복습 완료",{exact:true}).waitFor();
   const visibleNav=async name=>page.locator('[data-nav="'+name+'"]:visible').first().click();
@@ -101,7 +124,7 @@ const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 
   assert(await page.getByText("연결 확인됨",{exact:true}).isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepStrictEqual(errors,[]);
-  console.log("Review UI: 8 corpus subjects, zero/draft/source states, future card practice, answer grading, retry and navigation OK");
+  console.log("Review UI: 8 corpus subjects, zero/draft/source states, future card practice, answer grading, native MathML layout, raw answer preserved, retry and navigation OK");
  }catch(e){if(page)console.error("Screen:",(await page.locator("body").innerText()).slice(0,2500));throw e}
  finally{if(browser)await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

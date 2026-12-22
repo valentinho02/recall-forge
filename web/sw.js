@@ -1,6 +1,6 @@
 /* App shell only. Never cache API responses, documents, auth, answers or review data. */
 "use strict";
-const CACHE = "recallforge-shell-v1";
+const CACHE = "recallforge-shell-v2";
 const ASSETS = ["/offline.html", "/styles.css", "/icons/icon-180.png",
     "/icons/icon-192.png", "/icons/icon-512.png", "/manifest.webmanifest"];
 const STATIC = new Set(ASSETS);

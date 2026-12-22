@@ -17,6 +17,10 @@ class PWA(unittest.TestCase):
         for icon in m["icons"]:
             self.assertEqual(self.client.get(icon["src"]).status_code,200)
         self.assertIn("manifest.webmanifest", self.client.get("/").text)
+        self.assertIn('src="math.js"',self.client.get("/").text)
+        math=self.client.get("/math.js")
+        self.assertEqual(math.status_code,200)
+        self.assertIn("no-cache",math.headers["cache-control"])
         self.assertIn("no-cache",self.client.get("/sw.js").headers["cache-control"])
     def test_offline_page_and_header(self):
         r=self.client.get("/offline.html")

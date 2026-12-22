@@ -98,7 +98,7 @@ async def local_only(request: Request, call_next):
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if PRODUCTION:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if request.url.path in {"/", "/index.html", "/app.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
+    if request.url.path in {"/", "/index.html", "/app.js", "/math.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
         response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
