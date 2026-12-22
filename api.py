@@ -98,7 +98,7 @@ async def local_only(request: Request, call_next):
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if PRODUCTION:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if request.url.path in {"/", "/index.html", "/sw.js", "/manifest.webmanifest"}:
+    if request.url.path in {"/", "/index.html", "/app.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
         response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
@@ -299,6 +299,7 @@ def dashboard(account: Account = Depends(require_account)):
             corpus = active_corpus(conn, collection)
             rows = read_cards(conn, collection, corpus, user, mode)
             summary = stats_for(rows, at)
+            catalog = subject_catalog(conn, collection, corpus, user, mode, rows, at)
             weak = weak_questions(rows, 100)
             recent = history(conn, collection, corpus, user, mode, 10)
             days = conn.execute("""
@@ -314,8 +315,59 @@ def dashboard(account: Account = Depends(require_account)):
         today = at.astimezone(ZoneInfo("Asia/Seoul")).date()
         activity = [{"day": str(today - timedelta(days=6-i)),
                      "count": counts.get(str(today - timedelta(days=6-i)), 0)} for i in range(7)]
-        return {"user": account.username, "mode": mode, "stats": summary, "weak_questions": weak,
+        return {"user": account.username, "mode": mode, "stats": summary, "subject_catalog": catalog, "weak_questions": weak,
                 "history": recent, "activity": activity}
+
+
+def subject_catalog(conn, collection, corpus, user, mode, cards, at):
+    """List the active corpus subjects, including ones with no playable cards.
+
+    Source counts aren't question counts. Only read_cards provides the playable
+    inventory. Never count another learner's personal questions or expose answers.
+    """
+    source_rows = conn.execute("""
+        SELECT subject, count(*) AS chunks,
+               count(*) FILTER (WHERE eligible_for_auto_quiz AND NOT needs_review) AS eligible_chunks,
+               count(*) FILTER (WHERE needs_review) AS review_chunks
+        FROM recallforge.study_chunks
+        WHERE collection=%s AND corpus_id=%s
+        GROUP BY subject ORDER BY subject
+    """, (collection, corpus)).fetchall()
+    inventory = conn.execute("""
+        SELECT q.subject, count(*) AS generated,
+               count(*) FILTER (WHERE q.question_scope='shared' AND q.review_status='draft') AS shared_drafts,
+               count(*) FILTER (WHERE q.question_scope='personal' AND q.review_status='draft'
+                    AND pd.decision IS DISTINCT FROM 'approved') AS personal_drafts
+        FROM recallforge.questions q
+        LEFT JOIN recallforge.personal_question_decisions pd
+          ON pd.question_id=q.question_id AND pd.question_fingerprint=q.fingerprint
+          AND pd.collection=q.collection AND pd.corpus_id=q.corpus_id
+          AND pd.user_id=%s AND pd.mode=%s
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.review_status IN ('draft','approved')
+          AND (q.question_scope='shared' OR (q.question_scope='personal'
+            AND pd.decision IS DISTINCT FROM 'rejected'
+            AND EXISTS (SELECT 1 FROM recallforge.personal_question_memberships a
+              WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
+              AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))
+        GROUP BY q.subject
+    """, (user, mode, collection, corpus, user, mode)).fetchall()
+    sources = {r["subject"]: r for r in source_rows}
+    generated = {r["subject"]: r for r in inventory}
+    available = defaultdict(lambda: {"total": 0, "due": 0, "new": 0, "future": 0})
+    for row in cards:
+        group = available[row["subject"]]
+        group["total"] += 1
+        due = row["learner_due_at"]
+        group["new" if due is None else "due" if due <= at else "future"] += 1
+    result = []
+    for subject in sorted(set(sources) | set(generated) | set(available)):
+        source = sources.get(subject, {})
+        created = generated.get(subject, {})
+        result.append({"subject": subject, "chunks": source.get("chunks", 0),
+            "eligible_chunks": source.get("eligible_chunks", 0), "review_chunks": source.get("review_chunks", 0),
+            "generated": created.get("generated", 0), "shared_drafts": created.get("shared_drafts", 0),
+            "personal_drafts": created.get("personal_drafts", 0), **available[subject]})
+    return result
 
 
 def topic_name(row: dict) -> str:
@@ -335,6 +387,7 @@ def topics(account: Account = Depends(require_account)):
         with db_connect() as conn:
             corpus = active_corpus(conn, collection)
             rows = read_cards(conn, collection, corpus, account.user_id, mode)
+            catalog = subject_catalog(conn, collection, corpus, account.user_id, mode, rows, now)
         groups = {}
         for row in rows:
             tid = topic_id(row)
@@ -343,7 +396,7 @@ def topics(account: Account = Depends(require_account)):
             item["total"] += 1
             due = row["learner_due_at"]
             item["new" if due is None else "due" if due <= now else "future"] += 1
-        return {"topics": sorted(groups.values(), key=lambda t: (t["subject"], t["name"]))}
+        return {"topics": sorted(groups.values(), key=lambda t: (t["subject"], t["name"])), "subjects": catalog}
 
 
 @app.get("/api/queue")

@@ -152,6 +152,34 @@ class WebAPI(unittest.TestCase):
         r = self.client.get("/api/queue", params={"topic": topic["id"], "subject": "민법"})
         self.assertEqual([q["question_id"] for q in r.json()["questions"]], ["q_other"])
 
+    def test_subject_catalog_retains_unplayable_source_subjects(self):
+        self.row["heading"] = "민법총칙"
+        self.conn.execute.return_value.fetchall.side_effect = [
+            [{"subject":"민법","chunks":34,"eligible_chunks":34,"review_chunks":0},
+             {"subject":"화학","chunks":81,"eligible_chunks":1,"review_chunks":80},
+             {"subject":"디자인보호법","chunks":24,"eligible_chunks":0,"review_chunks":24}],
+            [{"subject":"민법","generated":1,"shared_drafts":1,"personal_drafts":0},
+             {"subject":"화학","generated":2,"shared_drafts":2,"personal_drafts":0}],
+        ]
+        r=self.client.get("/api/topics")
+        self.assertEqual(r.status_code,200,r.text)
+        data=r.json()
+        by={x["subject"]:x for x in data["subjects"]}
+        self.assertEqual(set(by),{"민법","화학","디자인보호법"})
+        self.assertEqual(by["민법"]["total"],1)
+        self.assertEqual(by["화학"]["total"],0)
+        self.assertEqual(by["화학"]["shared_drafts"],2)
+        self.assertEqual(by["디자인보호법"]["eligible_chunks"],0)
+        self.assertEqual([t["subject"] for t in data["topics"]],["민법"])
+        self.assertNotIn("answer",str(data))
+
+    def test_catalog_does_not_count_future_as_due(self):
+        self.row["learner_due_at"]=now_utc()+timedelta(days=1)
+        r=self.client.get("/api/topics")
+        self.assertEqual(r.status_code,200,r.text)
+        subject=r.json()["subjects"][0]
+        self.assertEqual((subject["total"],subject["due"],subject["new"],subject["future"]),(1,0,0,1))
+
     def test_practice_can_include_future_cards(self):
         self.row["learner_due_at"] = now_utc() + timedelta(days=2)
         r = self.client.get("/api/queue?practice=true")

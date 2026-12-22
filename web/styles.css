@@ -54,3 +54,9 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
   .field,.answer-input,input{font-size:16px}
   .weak-item p{overflow-wrap:anywhere}
 }
+.topic-subject{display:block;color:var(--muted);font-size:12px;line-height:1.5}
+.topic-option:has(input:disabled){cursor:default;opacity:.65}
+.availability-notice{background:#f8f5ef;border:1px solid var(--line);border-radius:10px;padding:15px;margin:9px 0 16px;font-size:14px;overflow-wrap:anywhere}
+.availability-notice p{margin:8px 0;line-height:1.6}
+.availability-notice .action-row{justify-content:flex-start;margin-top:10px}
+.subject-count{white-space:normal;text-align:right;line-height:1.35}

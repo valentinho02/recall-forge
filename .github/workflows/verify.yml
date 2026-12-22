@@ -37,6 +37,7 @@ jobs:
       - run: npm install --no-save playwright
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser_scope.cjs
+      - run: node tests/browser_review.cjs
   deployment:
     runs-on: ubuntu-latest
     env:

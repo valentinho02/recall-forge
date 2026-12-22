@@ -46,6 +46,9 @@ class DBIntegration(unittest.TestCase):
                 conn.execute("INSERT INTO recallforge.collections(name,active_corpus) VALUES(%s,%s)",(collection,corpus))
                 conn.execute(UPSERT_CHUNK,(collection,corpus,chunk["chunk_id"],chunk["source"],chunk["subject"],
                     1,[1],chunk["heading"],text,False,True,UPSTAGE_PASSAGE,Vector(v),Jsonb({})))
+                # A source-only subject must appear in the catalog even with no questions.
+                conn.execute(UPSERT_CHUNK,(collection,corpus,"chunk_chem_"+sid,chunk["source"],"화학",
+                    2,[2],"화학 원리","화학 자료입니다.",False,True,UPSTAGE_PASSAGE,Vector(v),Jsonb({})))
                 card=valid_candidate(chunk,candidate_ranges(chunk),item,collection,corpus,"fixture")
                 conn.execute(INSERT_PERSONAL,insert_params(card)).fetchone()
                 account=create_account(conn,owner,password)
@@ -64,11 +67,25 @@ class DBIntegration(unittest.TestCase):
                 return c
             a,b=client_for(owner),client_for(other)
             self.assertEqual(a.get("/api/queue").json()["questions"],[])
+            ca=a.get("/api/topics");self.assertEqual(ca.status_code,200,ca.text)
+            cs={x["subject"]:x for x in ca.json()["subjects"]}
+            self.assertEqual(set(cs),{"물리","화학"})
+            self.assertEqual((cs["물리"]["personal_drafts"],cs["물리"]["total"]),(1,0))
+            self.assertEqual((cs["화학"]["chunks"],cs["화학"]["generated"],cs["화학"]["total"]),(1,0,0))
             p=a.get(f"/api/personal/{qid}/preview")
             self.assertEqual(p.status_code,200,p.text)
             r=a.post(f"/api/personal/{qid}/decision",json={"question_version":p.json()["question_version"],"decision":"approved"})
             self.assertEqual(r.status_code,200,r.text)
             self.assertEqual(b.get("/api/queue").json()["questions"],[])
+            self.assertEqual(next(x for x in a.get("/api/topics").json()["subjects"] if x["subject"]=="물리")["total"],1)
+            self.assertEqual(next(x for x in b.get("/api/topics").json()["subjects"] if x["subject"]=="물리")["total"],0)
+            self.assertEqual(a.get("/api/queue?subject=화학").json()["questions"],[])
+            # A third account cannot see the personal draft inventory of either member.
+            third="third_"+sid
+            with db_connect() as conn:create_account(conn,third,password)
+            c=client_for(third)
+            private=next(x for x in c.get("/api/topics").json()["subjects"] if x["subject"]=="물리")
+            self.assertEqual((private["generated"],private["personal_drafts"],private["total"]),(0,0,0))
             q=a.get("/api/queue").json()["questions"][0]
             self.assertEqual(q["question_id"],qid);self.assertNotIn("answer",q)
             self.assertEqual(a.put("/api/account/api-key",json={"api_key":"fixture-api-key-123"}).status_code,200)
