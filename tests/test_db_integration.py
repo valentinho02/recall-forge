@@ -94,6 +94,18 @@ class DBIntegration(unittest.TestCase):
                    "reason":"필수 개념과 일치합니다.","feedback":"복습하세요."}
             payload={"question_id":qid,"question_version":q["question_version"],"attempt_id":str(uuid4()),
                      "answer":"가속도","self_rating":"good"}
+            class AuthenticationError(Exception):
+                status_code=401
+            with patch.object(api,"user_upstage_client",return_value=nullcontext("fake-client")), \
+                 patch.object(answer_evaluator,"call_json",side_effect=AuthenticationError("fixture upstream secret")):
+                failed=a.post("/api/reviews",json=payload)
+                self.assertEqual(failed.status_code,503,failed.text)
+                self.assertEqual(failed.headers.get("X-RecallForge-Error"),"upstage_auth")
+                self.assertNotIn("fixture upstream secret",failed.text)
+            self.assertEqual(a.get("/api/auth/me").status_code,200)
+            self.assertEqual(a.get("/api/dashboard").json()["stats"]["review_count"],0)
+            with db_connect() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()["n"],0)
             with patch.object(api,"user_upstage_client",return_value=nullcontext("fake-client")) as client, \
                  patch.object(answer_evaluator,"call_json",return_value=(grade,{})) as call:
                 result=a.post("/api/reviews",json=payload)

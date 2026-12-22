@@ -38,6 +38,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser_scope.cjs
       - run: node tests/browser_review.cjs
+      - run: node tests/browser_grading.cjs
   deployment:
     runs-on: ubuntu-latest
     env:

@@ -60,3 +60,13 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
 .availability-notice p{margin:8px 0;line-height:1.6}
 .availability-notice .action-row{justify-content:flex-start;margin-top:10px}
 .subject-count{white-space:normal;text-align:right;line-height:1.35}
+.grade-pending,.grade-error{margin:16px 0 0;padding:14px 15px;border:1px solid var(--line);border-radius:9px;font-size:14px;line-height:1.55}
+.grade-pending{display:flex;align-items:center;gap:12px;background:#f6f4ef}
+.grade-pending p,.grade-error p{margin:5px 0}
+.grade-error{background:#fbf1ef;border-color:#ddbbb6;color:#713128}
+.grade-error button{margin-top:8px}
+.grade-spinner{width:18px;height:18px;flex:0 0 18px;border-radius:50%;border:2px solid #d9d1c9;border-top-color:var(--brand,#96263b);animation:grade-spin .8s linear infinite}
+@keyframes grade-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.grade-spinner{animation:none}}
+.grade-state{font-weight:650}
+.queue-entry.skipped .queue-dot{background:#998a73}

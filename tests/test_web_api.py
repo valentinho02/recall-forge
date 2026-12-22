@@ -140,6 +140,38 @@ class WebAPI(unittest.TestCase):
         self.user_upstage_client.assert_not_called()
         self.record_review.assert_not_called()
 
+    def test_provider_auth_error_is_not_user_login_failure_or_grade(self):
+        class AuthenticationError(Exception):
+            status_code=401
+        self.evaluate_answer.side_effect=AuthenticationError("secret provider body")
+        r=self.client.post("/api/reviews",json=self.body())
+        self.assertEqual(r.status_code,503)
+        self.assertEqual(r.headers["X-RecallForge-Error"],"upstage_auth")
+        self.assertIn("Upstage",r.json()["detail"])
+        self.assertNotIn("secret",r.text)
+        self.record_review.assert_not_called()
+        self.store_practice_result.assert_not_called()
+        self.assertTrue(api.grading_lock.acquire(blocking=False))
+        api.grading_lock.release()
+
+    def test_upstream_rate_limit_error_is_distinct_and_does_not_record(self):
+        class RateLimitError(Exception):
+            status_code=429
+        self.evaluate_answer.side_effect=RateLimitError("fixture")
+        r=self.client.post("/api/reviews",json=self.body())
+        self.assertEqual(r.status_code,503)
+        self.assertEqual(r.headers["X-RecallForge-Error"],"upstage_quota")
+        self.record_review.assert_not_called()
+
+    def test_upstream_timeout_is_distinct_and_does_not_record(self):
+        class APITimeoutError(Exception):
+            pass
+        self.evaluate_answer.side_effect=APITimeoutError("fixture")
+        r=self.client.post("/api/reviews",json=self.body())
+        self.assertEqual(r.status_code,503)
+        self.assertEqual(r.headers["X-RecallForge-Error"],"upstage_connection")
+        self.record_review.assert_not_called()
+
     def test_topic_filter_and_metadata(self):
         self.row["heading"] = "소멸시효"
         other = {**self.row, "question_id": "q_other", "heading": "계약"}

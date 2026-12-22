@@ -98,7 +98,7 @@ const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 
   await page.getByRole("heading",{name:"학습 통계",exact:true}).waitFor();
   await visibleNav("settings");
   await page.getByRole("heading",{name:"계정 설정",exact:true}).waitFor();
-  assert(await page.getByText("저장됨",{exact:true}).isVisible());
+  assert(await page.getByText("연결 확인됨",{exact:true}).isVisible());
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepStrictEqual(errors,[]);
   console.log("Review UI: 8 corpus subjects, zero/draft/source states, future card practice, answer grading, retry and navigation OK");

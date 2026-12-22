@@ -241,8 +241,17 @@ def service_errors():
         status = getattr(exc, "status_code", None)
         sqlstate = getattr(exc, "sqlstate", None)
         log.warning("Operation failed: %s SQLSTATE=%s HTTP=%s", type(exc).__name__, sqlstate, status)
-        if status in (401, 403, 429):
-            raise HTTPException(503, "Upstage API 키·잔액·요청 한도를 확인하세요.") from None
+        if status in (401, 403):
+            # Provider authentication failure must not masquerade as a login
+            # failure or an incorrect learner answer. Never echo the provider body.
+            raise HTTPException(503, "Upstage가 등록된 API 키를 인증하지 못했습니다. 계정 설정에서 유효한 Upstage API 키를 다시 등록하세요. 해당 요청은 처리되지 않았습니다.",
+                                headers={"X-RecallForge-Error": "upstage_auth"}) from None
+        if status == 429:
+            raise HTTPException(503, "Upstage 요청 한도 또는 잔액을 확인하세요. 잠시 후 다시 시도할 수 있습니다.",
+                                headers={"X-RecallForge-Error": "upstage_quota"}) from None
+        if type(exc).__name__ in ("APITimeoutError", "APIConnectionError"):
+            raise HTTPException(503, "Upstage 응답이 지연되거나 연결되지 않았습니다. 잠시 후 다시 시도하세요.",
+                                headers={"X-RecallForge-Error": "upstage_connection"}) from None
         if sqlstate == "42P01":
             raise HTTPException(503, "DB 테이블이 없습니다. accounts.py init과 rag_question_generator.py init을 실행하세요.") from None
         if isinstance(exc, ImportError):
@@ -472,7 +481,8 @@ def submit_review(body: ReviewRequest, account: Account = Depends(require_accoun
                     check_due(previous, now_utc(), False)
                 key = read_api_key(conn, account)
                 if not key:
-                    raise HTTPException(409, "설정에서 본인의 Upstage API 키를 등록하세요.")
+                    raise HTTPException(409, "설정에서 본인의 Upstage API 키를 등록하세요.",
+                                        headers={"X-RecallForge-Error": "upstage_auth"})
             # External API call outside the DB transaction; every answer is semantically graded.
             model = model_from_env(None, "UPSTAGE_EVALUATOR_MODEL")
             with user_upstage_client(key) as client:

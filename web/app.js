@@ -8,16 +8,17 @@ const labels={correct:"정답",partial:"부분정답",incorrect:"오답",uncerta
 const difficulty={easy:"쉬움",medium:"보통",hard:"어려움"};
 const symbols={"민법":"法","특허법":"特","상표법":"商","디자인보호법":"設","물리":"物","화학":"化","생물":"生","지구과학":"地"};
 let dashboard=null, session=null, busy=false, queueLoading=false, loading=true, error="", filter="전체";
+let keyRejected=false, keyVerified=false, dashboardRequest=0, dashboardWarning="";
 let account=null, authMode="login", topics=[], catalog=[], chosenSubject="", chosenTopics=new Set(),
   questionLimit=10, practice=false, topicLoaded=false, topicLoading=false, topicRequest=0, topicLoadError="", authError="";
 function showAccountUI(){ $("authScreen").hidden=!!account; $("appShell").hidden=!account; $("mobileNav").hidden=!account; }
-function resetAccount(){ personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
+function resetAccount(){ keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
 function authPage(){
  const register=authMode==="register";
  $("authScreen").innerHTML='<div class="auth-card"><div class="auth-brand"><span class="brand-mark">RF</span><strong>RecallForge</strong></div><h1>'+(register?"회원가입":"로그인")+'</h1><form id="authForm"><label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="32" minlength="3" autocapitalize="none" spellcheck="false"><label for="password">비밀번호</label><input id="password" type="password" name="password" autocomplete="'+(register?"new-password":"current-password")+'" required '+(register?'minlength="10"':'')+' maxlength="128">'+(register?'<p class="help">10자 이상 입력하세요.</p>':'')+notice(authError)+'<button class="primary auth-submit" '+(busy?"disabled":"")+' type="submit">'+(busy?"처리 중…":register?"가입하기":"로그인")+'</button></form><button class="text-link auth-switch" data-action="auth-switch">'+(register?"이미 계정이 있어요 · 로그인":"계정이 없나요? · 회원가입")+'</button></div>';
 }
 function settingsPage(){
- return header("계정 설정")+'<article class="card account-card"><div class="card-header"><h2>휴대폰에 설치</h2></div><p class="help">iPhone: Safari 공유 메뉴 → 홈 화면에 추가 · Android: Chrome 메뉴 → 앱 설치 또는 홈 화면에 추가</p></article>'+'<article class="card account-card"><div class="card-header"><h2>사용자</h2><span class="pill">'+esc(account.username)+'</span></div><button class="secondary" data-action="logout">로그아웃</button></article><article class="card account-card"><div class="card-header"><h2>Upstage API 키</h2><span class="light-pill">'+(account.api_key_saved?"저장됨":"미등록")+'</span></div><p class="help">본인의 API 키로 PDF 분석, 문제 생성, 채점을 진행합니다. 키를 등록하거나 변경해 주세요. 저장 시 별도 API 비용은 발생하지 않습니다.</p><form id="keyForm"><label class="answer-label" for="apiKey">API 키</label><input id="apiKey" type="password" class="field" placeholder="'+(account.api_key_saved?"새 키 입력":"Upstage API 키 입력")+'" autocomplete="off" spellcheck="false" required minlength="10" maxlength="512"><div class="action-row"><button class="primary" '+(busy?"disabled":"")+' type="submit">키 저장</button>'+(account.api_key_saved?'<button class="secondary" type="button" data-action="delete-key">키 삭제</button>':'')+'</div></form>'+notice(error)+'</article>';
+ return header("계정 설정")+'<article class="card account-card"><div class="card-header"><h2>휴대폰에 설치</h2></div><p class="help">iPhone: Safari 공유 메뉴 → 홈 화면에 추가 · Android: Chrome 메뉴 → 앱 설치 또는 홈 화면에 추가</p></article>'+'<article class="card account-card"><div class="card-header"><h2>사용자</h2><span class="pill">'+esc(account.username)+'</span></div><button class="secondary" data-action="logout">로그아웃</button></article><article class="card account-card"><div class="card-header"><h2>Upstage API 키</h2><span class="light-pill">'+(keyRejected?"인증 실패":keyVerified?"연결 확인됨":account.api_key_saved?"저장됨":"미등록")+'</span></div><p class="help">본인의 API 키로 PDF 분석, 문제 생성, 채점을 진행합니다. 키를 등록하거나 변경해 주세요. 저장만으로 키의 유효성이 확인되는 것은 아닙니다.</p>'+ (keyRejected?notice("Upstage 인증에 실패했습니다. 유효한 키를 다시 등록하세요."):"") +'<form id="keyForm"><label class="answer-label" for="apiKey">API 키</label><input id="apiKey" type="password" class="field" placeholder="'+(account.api_key_saved?"새 키 입력":"Upstage API 키 입력")+'" autocomplete="off" spellcheck="false" required minlength="10" maxlength="512"><div class="action-row"><button class="primary" '+(busy?"disabled":"")+' type="submit">키 저장</button>'+(account.api_key_saved?'<button class="secondary" type="button" data-action="delete-key">키 삭제</button>':'')+'</div></form>'+notice(error)+(session?'<div class="action-row"><button class="secondary" data-nav="study">복습으로 돌아가기</button></div>':"")+'</article>';
 }
 function catalogSubjects(){
  // Older servers still return topic/stat rows. New servers include the entire
@@ -89,20 +90,59 @@ function studyPicker(){
 }
 
 const route=()=>titles[location.hash.slice(1)]?location.hash.slice(1):"home";
-const date=v=>v?shortDate.format(new Date(v)):"-";
+const date=v=>v&&Number.isFinite(Date.parse(v))?shortDate.format(new Date(v)):"-";
 function header(title,sub=""){return '<div class="page-title"><div><h1>'+esc(title)+'</h1>'+(sub?'<p class="subtitle">'+esc(sub)+'</p>':'')+'</div></div>'}
 function empty(title,button="홈으로",action="home"){return '<div class="card empty"><div><h2>'+esc(title)+'</h2><button class="primary" data-nav="'+action+'">'+esc(button)+'</button></div></div>'}
 function notice(message){return message?'<div class="notice" role="alert">'+esc(message)+'</div>':''}
 async function api(path,options={}){
- const response=await fetch("/api/"+path,{cache:"no-store",...options,headers:{"Content-Type":"application/json",...options.headers}});
- let data={};try{data=await response.json()}catch{}
- if(!response.ok){
-   if(response.status===401&&account&&!path.startsWith("auth/")){resetAccount();authError="로그인 세션이 만료되었습니다.";render()}
-   throw new Error(typeof data.detail==="string"?data.detail:"요청 실패 ("+response.status+")");
- }
- return data;
+ const {timeoutMs=0,...request}=options;
+ const controller=timeoutMs?new AbortController():null;
+ const timer=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
+ try{
+   const response=await fetch("/api/"+path,{cache:"no-store",...request,
+      ...(controller?{signal:controller.signal}:{}),headers:{"Content-Type":"application/json",...request.headers}});
+   let data=null;try{data=await response.json()}catch{}
+   if(!response.ok){
+     if(response.status===401&&account&&!path.startsWith("auth/")){resetAccount();authError="로그인 세션이 만료되었습니다.";render()}
+     const e=new Error(typeof data?.detail==="string"?data.detail:"요청 실패 ("+response.status+")");
+     e.status=response.status;e.code=response.headers.get("X-RecallForge-Error")||"";
+     if(e.code==="upstage_auth"){keyRejected=true;keyVerified=false;}
+     throw e;
+   }
+   if(!data||typeof data!=="object")throw new Error("서버 응답을 확인할 수 없습니다.");
+   return data;
+ }catch(e){
+   if(controller?.signal.aborted){const timeout=new Error("서버 응답이 지연되고 있습니다. 같은 요청으로 다시 시도할 수 있습니다.");timeout.code="timeout";throw timeout;}
+   if(e instanceof TypeError){const network=new Error("서버 연결이 끊겼습니다. 연결을 확인한 후 다시 시도하세요.");network.code="network";throw network;}
+   throw e;
+ }finally{if(timer!==null)clearTimeout(timer)}
 }
-async function refresh(){dashboard=await api("dashboard");$("modeLabel").textContent=dashboard.mode==="test"?"테스트 모드":"학습 모드";}
+function updateDashUI(){
+ $("modeLabel").textContent=dashboard.mode==="test"?"테스트 모드":"학습 모드";
+ $("navDue").textContent=dashboard.stats.due_reviews+dashboard.stats.new;
+}
+async function refresh(){
+ const seq=++dashboardRequest,owner=account;
+ const data=await api("dashboard",{timeoutMs:15000});
+ if(seq!==dashboardRequest||owner!==account)return;
+ dashboard=data;dashboardWarning="";updateDashUI();
+}
+async function refreshReviewStats(){
+ const seq=++dashboardRequest,owner=account;
+ try{
+   const data=await api("dashboard",{timeoutMs:10000});
+   if(seq!==dashboardRequest||owner!==account||!account)return;
+   dashboard=data;dashboardWarning="";topicLoaded=false;updateDashUI();
+ }catch(e){
+   if(seq!==dashboardRequest||owner!==account||!account)return;
+   dashboardWarning="학습 통계를 갱신하지 못했습니다. 채점 결과는 변경되지 않습니다.";
+ }
+ // The next answer may already be in the textarea. Never rerender it when a
+ // previous card's slower statistics request returns.
+ if(account&&!busy&&(["home","stats","weak"].includes(route())||(route()==="study"&&session?.result)))render();
+}
+function dashboardStatus(){return dashboardWarning?'<div class="availability-notice" role="status">'+esc(dashboardWarning)+' <button class="text-link" data-action="refresh-dashboard">통계 다시 조회</button></div>':"";}
+
 function navigate(to){
  if(!titles[to])to="home";error="";
  // A changed route is rendered/loaded only by hashchange, avoiding duplicate
@@ -121,34 +161,100 @@ function subjects(){return dashboard.stats.subjects}
 function subjectCards(){return catalogSubjects().map(s=>{const reviewed=s.total-s.new,percent=s.total?Math.round(reviewed/s.total*100):0;return '<button class="subject" data-subject="'+esc(s.subject)+'"><div class="subject-top"><span class="subject-symbol">'+esc(symbols[s.subject]||"學")+'</span><span class="subject-count">'+esc(subjectState(s))+'</span></div><strong>'+esc(s.subject)+'</strong><small>'+esc(s.total?reviewed+' / '+s.total+'문제 학습':s.chunks!=null?'자료 '+s.chunks+'청크 · 복습 0문제':'복습 0문제')+'</small><div class="bar"><i style="width:'+percent+'%"></i></div></button>'}).join("")}
 function home(){
  const s=dashboard.stats,todo=s.due_reviews+s.new,today=dashboard.activity.at(-1)?.count||0,progress=(todo+today)?Math.round(today/(todo+today)*100):0;
- return header("오늘의 학습")+metrics(s)+'<div class="overview"><article class="hero"><div class="hero-copy"><span class="hero-label">오늘의 복습</span><h2>'+todo+'문제</h2><p>복습 '+s.due_reviews+' · 신규 '+s.new+'</p><button class="primary" data-action="pick">주제 선택</button></div><div class="ring" style="--pct:'+progress+'%"><div class="ring-content"><strong>'+today+'</strong><small>오늘 학습 횟수</small></div></div></article><article class="card"><div class="card-header"><h2>취약 개념</h2><button class="text-link" data-nav="weak">전체 보기</button></div><div class="weak-compact">'+weakMini()+'</div></article></div><article class="card"><div class="card-header"><h2>공부한 PDF</h2><button class="primary" data-nav="scope">문제 만들기</button></div><p class="help">PDF에서 학습 범위를 확인하고 원하는 주제의 빈칸 문제를 만드세요.</p><div class="action-row"><button class="secondary" data-nav="personal">내 문제 검수</button></div></article><div class="section-title"><h2>과목별 학습</h2></div><div class="subject-grid">'+subjectCards()+'</div>'+(!s.available_questions?notice("학습 가능한 문제가 없습니다. 문제 생성 및 승인 상태를 확인하세요."):"");
+ return header("오늘의 학습")+dashboardStatus()+metrics(s)+'<div class="overview"><article class="hero"><div class="hero-copy"><span class="hero-label">오늘의 복습</span><h2>'+todo+'문제</h2><p>복습 '+s.due_reviews+' · 신규 '+s.new+'</p><button class="primary" data-action="pick">주제 선택</button></div><div class="ring" style="--pct:'+progress+'%"><div class="ring-content"><strong>'+today+'</strong><small>오늘 학습 횟수</small></div></div></article><article class="card"><div class="card-header"><h2>취약 개념</h2><button class="text-link" data-nav="weak">전체 보기</button></div><div class="weak-compact">'+weakMini()+'</div></article></div><article class="card"><div class="card-header"><h2>공부한 PDF</h2><button class="primary" data-nav="scope">문제 만들기</button></div><p class="help">PDF에서 학습 범위를 확인하고 원하는 주제의 빈칸 문제를 만드세요.</p><div class="action-row"><button class="secondary" data-nav="personal">내 문제 검수</button></div></article><div class="section-title"><h2>과목별 학습</h2></div><div class="subject-grid">'+subjectCards()+'</div>'+(!s.available_questions?notice("학습 가능한 문제가 없습니다. 문제 생성 및 승인 상태를 확인하세요."):"");
 }
 function uuid(){if(crypto.randomUUID)return crypto.randomUUID();const x=crypto.getRandomValues(new Uint8Array(16));x[6]=(x[6]&15)|64;x[8]=(x[8]&63)|128;const h=Array.from(x,z=>z.toString(16).padStart(2,"0")).join("");return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20)}
 async function startStudy(subject="",id="",selected=[],free=false,limit=10){
- if(busy)return;if(!account.api_key_saved){navigate("settings");error="채점에 사용할 Upstage API 키를 먼저 등록하세요.";render();return}busy=true;queueLoading=true;error="";session=null;navigate("study");render();
+ if(busy)return;if(!account.api_key_saved||keyRejected){navigate("settings");error=keyRejected?"Upstage 인증 실패: 유효한 키를 다시 등록하세요.":"채점에 사용할 Upstage API 키를 먼저 등록하세요.";render();return}busy=true;queueLoading=true;error="";session=null;navigate("study");render();
  try{const params=new URLSearchParams({limit:String(limit),new_limit:String(limit),practice:String(free)});for(const t of selected)params.append("topic",t);if(subject)params.set("subject",subject);if(id)params.set("question_id",id);
- const result=await api("queue?"+params);if(!result.questions.length){error=free?"선택한 범위에 학습 가능한 문제가 없습니다.":"지금 복습할 문제가 없습니다. 다른 과목을 선택하거나 자유 복습을 이용하세요.";topicLoaded=false;return;}session={questions:result.questions,index:0,done:0,skipped:0,subject,practice:free,attempt:uuid(),answer:"",rating:"good",result:null,started:Date.now()};}
+ const result=await api("queue?"+params);if(!result.questions.length){error=free?"선택한 범위에 학습 가능한 문제가 없습니다.":"지금 복습할 문제가 없습니다. 다른 과목을 선택하거나 자유 복습을 이용하세요.";topicLoaded=false;return;}session={questions:result.questions,index:0,done:0,skipped:0,uncertain:0,outcomes:[],counts:{correct:0,partial:0,incorrect:0},subject,practice:free,attempt:uuid(),answer:"",rating:"good",result:null,pending:null,reviewError:"",started:Date.now()};}
  catch(e){error=e.message}
  finally{queueLoading=false;busy=false;render();if(route()==="study"&&!session&&!topicLoaded)loadTopics()}
 }
-function quizQueue(){return '<aside class="card"><div class="card-header"><h2>이번 복습</h2><span class="pill">'+session.done+' / '+session.questions.length+'</span></div><div class="queue-list">'+session.questions.map((q,i)=>'<div class="queue-entry '+(i===session.index?"current":i<session.index?"done":"")+'"><span class="queue-dot"></span><span>'+esc(q.subject)+' · '+(i+1)+'번</span></div>').join("")+'</div></aside>'}
-function gradeResult(){const r=session.result;return '<div class="feedback '+esc(r.verdict)+'"><h3 class="feedback-title">'+esc(labels[r.verdict]||r.verdict)+'</h3><p>입력한 답: '+esc(session.answer)+'</p>'+(r.reference_answer?'<p>모범 답: <span class="reference">'+esc(r.reference_answer)+'</span></p>':'')+'<p>'+esc(r.reason)+'</p>'+(r.feedback?'<p>'+esc(r.feedback)+'</p>':'')+'</div>'+notice(r.practice?"자유 복습 · 복습 주기 유지":r.recorded?'다음 복습: '+date(r.next_due_at_kst):"채점이 불확실하여 복습 기록에 반영하지 않았습니다.")+'<div class="action-row"><button class="primary" data-action="next">다음 문제</button></div>'}
+function quizQueue(){
+ const statuses={correct:"정답",partial:"부분정답",incorrect:"오답",uncertain:"검토 필요",skipped:"건너뜀"};
+ return '<aside class="card"><div class="card-header"><h2>이번 복습</h2><span class="pill" id="quizCompleted">'+session.done+' / '+session.questions.length+'</span></div><div class="queue-list">'+session.questions.map((q,i)=>{
+ const state=session.outcomes[i],clazz=state?(state==="skipped"||state==="uncertain"?"skipped":"done"):i===session.index?"current":"";
+ return '<div class="queue-entry '+clazz+'"><span class="queue-dot"></span><span>'+esc(q.subject)+' · '+(i+1)+'번'+(state?' · '+statuses[state]:'')+'</span></div>'}).join("")+'</div></aside>';
+}
+function gradeResult(){
+ const r=session.result, when=date(r.next_due_at_kst);
+ const state=r.verdict==="uncertain"?"채점이 불확실하여 복습 기록에 반영하지 않았습니다.":r.practice?"자유 복습 · 복습 주기 유지":r.recorded?"복습 기록 저장 완료"+(when!=="-"?" · 다음 복습: "+when:""):"복습 기록을 확인할 수 없습니다.";
+ return '<div class="feedback '+esc(r.verdict)+'" id="gradeFeedback" role="status" tabindex="-1"><h3 class="feedback-title">'+esc(labels[r.verdict])+'</h3><p>입력한 답: '+esc(session.answer)+'</p>'+(r.reference_answer?'<p>모범 답: <span class="reference">'+esc(r.reference_answer)+'</span></p>':'')+(r.reason?'<p>'+esc(r.reason)+'</p>':'')+(r.feedback?'<p>'+esc(r.feedback)+'</p>':'')+'<p class="grade-state">'+esc(state)+'</p></div>'+dashboardStatus()+'<div class="action-row"><button class="primary" data-action="next">다음 문제</button></div>';
+}
+function reviewForm(){
+ const blocked=keyRejected||!account.api_key_saved, pending=!!session.pending;
+ const rates=[["again","기억 안 남"],["hard","헷갈림"],["good","보통"],["easy","쉽게 기억"]];
+ return '<form id="answerForm"><label class="answer-label" for="answer">정답</label><textarea id="answer" class="answer-input" rows="2" placeholder="정답 입력 · 모르면 모르겠다" spellcheck="false" required maxlength="1000" '+(busy||pending?'readonly':'')+'>'+esc(session.answer)+'</textarea><p class="help">기억 난이도</p><div class="ratings" role="group" aria-label="기억 난이도">'+rates.map(([r,name])=>'<button type="button" class="rating '+(session.rating===r?"active":"")+'" data-rating="'+r+'" aria-pressed="'+(session.rating===r)+'" '+(busy||pending?"disabled":"")+'><strong>'+name+'</strong></button>').join("")+'</div>'+
+ (busy?'<div class="grade-pending" role="status" aria-live="polite"><span class="grade-spinner" aria-hidden="true"></span><div><strong>답안을 채점하고 있습니다.</strong><p>AI 응답과 복습 기록을 확인 중이에요. 중복 제출하지 마세요.</p></div></div>':'')+
+ (session.reviewError?'<div class="grade-error" role="alert"><strong>채점을 완료하지 못했습니다.</strong><p>'+esc(session.reviewError)+'</p>'+(pending?'<p>입력한 답을 보존했습니다. 같은 요청으로 재시도하면 중복 기록을 방지합니다.</p>':'')+'</div>':'')+
+ (blocked?'<div class="grade-error" role="alert"><p>'+esc(keyRejected?"Upstage가 저장된 API 키를 거부했습니다. 유효한 키로 변경해야 채점할 수 있습니다.":"Upstage API 키를 먼저 등록하세요.")+'</p><button class="secondary" type="button" data-nav="settings">API 키 설정 열기</button></div>':'')+
+ '<div class="action-row"><button type="button" class="secondary" data-action="skip" '+(busy?'disabled':'')+'>나중에 풀기</button><button class="primary" type="submit" '+(busy||blocked?'disabled':'')+'>'+(busy?"채점 중…":pending?"같은 답안 재시도":session.reviewError?"다시 채점":session.practice?"채점하기":"채점 및 기록")+'</button></div></form>';
+}
 function study(){
  const prefix=header("오늘의 복습",session?.subject||"");
  if(!session)return prefix+studyPicker();
- const q=session.questions[session.index];if(!q)return prefix+'<div class="card empty"><div><h2>'+esc(session.done?session.done+"문제 복습 완료":"복습할 문제 없음")+'</h2><p>'+session.skipped+'문제 건너뜀</p><button class="primary" data-nav="home">홈으로</button> <button class="secondary" data-action="pick">주제 다시 선택</button></div></div>';
- const progress=Math.round(session.index/session.questions.length*100),rates=[["again","기억 안 남"],["hard","헷갈림"],["good","보통"],["easy","쉽게 기억"]];
- return prefix+'<div class="study-layout"><section class="card study-card"><div class="study-progress"><div class="bar"><i style="width:'+progress+'%"></i></div><span>'+(session.index+1)+' / '+session.questions.length+'</span></div><div class="quiz-meta"><span class="chapter">'+esc(q.subject)+'</span><span class="light-pill">'+(session.practice?"자유 복습":q.queue_type==="new"?"신규":"복습")+'</span><span class="light-pill">'+esc(difficulty[q.difficulty]||q.difficulty)+'</span>'+(q.question_status==="draft"?'<span class="light-pill">'+(q.personal_review_status==="approved"?"내가 승인함":"검토 전")+'</span>':'')+'</div><h2 class="question">'+esc(q.question_text).replace(/____/g,'<span class="blank">?</span>')+'</h2>'+
- (session.result?gradeResult():'<form id="answerForm"><label class="answer-label" for="answer">정답</label><textarea id="answer" class="answer-input" rows="2" placeholder="정답 입력" spellcheck="false" required maxlength="1000" '+(busy?'disabled':'')+'>'+esc(session.answer)+'</textarea><p class="help">기억 난이도</p><div class="ratings" role="group" aria-label="기억 난이도">'+rates.map(([r,name])=>'<button type="button" class="rating '+(session.rating===r?"active":"")+'" data-rating="'+r+'" aria-pressed="'+(session.rating===r)+'" '+(busy?"disabled":"")+'><strong>'+name+'</strong></button>').join("")+'</div>'+notice(error)+'<div class="action-row"><button type="button" class="secondary" data-action="skip" '+(busy?'disabled':'')+'>나중에 풀기</button><button class="primary" type="submit" '+(busy?'disabled':'')+'>'+(busy?"채점 중…":session.practice?"채점하기":"채점 및 기록")+'</button></div></form>')+'</section>'+quizQueue()+'</div>';
+ const q=session.questions[session.index];if(!q)return prefix+'<div class="card empty"><div><h2>'+esc(session.done?session.done+"문제 복습 완료":"복습 완료")+'</h2><p>정답 '+session.counts.correct+' · 부분정답 '+session.counts.partial+' · 오답 '+session.counts.incorrect+'</p><p>검토 필요 '+session.uncertain+' · 건너뜀 '+session.skipped+'</p><button class="primary" data-nav="home">홈으로</button> <button class="secondary" data-action="pick">주제 다시 선택</button></div></div>';
+ const complete=session.done+session.uncertain+session.skipped,progress=Math.round(complete/session.questions.length*100);
+ return prefix+'<div class="study-layout"><section class="card study-card"><div class="study-progress"><div class="bar"><i style="width:'+progress+'%"></i></div><span>채점 완료 '+session.done+' / '+session.questions.length+'</span></div><div class="quiz-meta"><span class="chapter">'+esc(q.subject)+' · '+(session.index+1)+'번</span><span class="light-pill">'+(session.practice?"자유 복습":q.queue_type==="new"?"신규":"복습")+'</span><span class="light-pill">'+esc(difficulty[q.difficulty]||q.difficulty)+'</span>'+(q.question_status==="draft"?'<span class="light-pill">'+(q.personal_review_status==="approved"?"내가 승인함":"검토 전")+'</span>':'')+'</div><h2 class="question">'+esc(q.question_text).replace(/____/g,'<span class="blank">?</span>')+'</h2>'+
+ (session.result?gradeResult():reviewForm())+'</section>'+quizQueue()+'</div>';
 }
+function validReviewResult(r,s,q){
+ if(!r||!Object.hasOwn(labels,r.verdict)||typeof r.recorded!=="boolean")return false;
+ if(r.question_id&&r.question_id!==q.question_id)return false;
+ if(s.practice)return r.practice===true&&!r.recorded;
+ return r.practice!==true&&(r.verdict==="uncertain"?!r.recorded:r.recorded);
+}
+async function submitAnswer(){
+ const s=session;if(!s||s.result||busy||keyRejected||!account?.api_key_saved)return;
+ const q=s.questions[s.index];if(!q)return;
+ if(!s.pending){
+   s.answer=$("answer").value.trim();
+   if(!s.answer){s.reviewError="답안을 입력하세요. 모르면 ‘모르겠다’라고 입력할 수 있습니다.";render();return;}
+   s.pending={question_id:q.question_id,question_version:q.question_version,attempt_id:s.attempt,answer:s.answer,
+      self_rating:s.rating,practice:s.practice,duration_ms:Math.min(86400000,Math.max(0,Date.now()-s.started))};
+ }
+ busy=true;s.reviewError="";render();
+ let successful=false;
+ try{
+   const r=await api("reviews",{method:"POST",body:JSON.stringify(s.pending),timeoutMs:80000});
+   if(session!==s)return;
+   if(!validReviewResult(r,s,q))throw new Error("채점 응답을 확인할 수 없습니다. 같은 요청으로 다시 조회하세요.");
+   s.result=r;s.pending=null;s.outcomes[s.index]=r.verdict;
+   if(r.verdict==="uncertain")s.uncertain++;
+   else{s.done++;s.counts[r.verdict]++;}
+   successful=true;keyVerified=true;topicLoaded=false;
+ }catch(e){
+   if(session!==s)return;
+   s.reviewError=e.message+(e.code==="upstage_auth"?" 복습 기록은 추가되지 않았습니다.":"");
+   // These explicit responses are known to occur before review recording.
+   // Unknown failures retain the exact original payload for idempotent retry.
+   if(e.code==="upstage_auth"||e.code==="upstage_quota"||e.status===400||e.status===422)s.pending=null;
+ }finally{
+   busy=false;render();
+   if(successful&&session===s){
+     if(route()==="study")$("gradeFeedback")?.focus({preventScroll:false});
+     if(s.result.recorded)void refreshReviewStats();
+   }
+ }
+}
+
 function weakPage(){const list=dashboard.weak_questions.filter(q=>filter==="전체"||q.subject===filter);return header("취약 개념")+weakControls()+'<div class="filter-row">'+["전체",...subjects().map(s=>s.subject)].map(s=>'<button class="filter '+(s===filter?"active":"")+'" data-filter="'+esc(s)+'">'+esc(s)+'</button>').join("")+'</div>'+(list.length?'<div class="grid weak-grid">'+list.map(q=>{const due=!q.due_at_kst||Date.parse(q.due_at_kst)<=Date.now();return '<article class="card weak-card"><div class="subject-label">'+esc(q.subject)+'</div><h3>'+esc(q.concept)+'</h3><p>오답 '+q.incorrect_count+'회 · 부분정답 '+q.partial_count+'회 · 어려운 회상 '+q.hard_count+'회</p><div class="bottom"><span>'+esc(due?"복습 대기":date(q.due_at_kst))+'</span><button class="secondary" data-weak="'+esc(q.question_id)+'" '+(due?"":"disabled")+'>복습하기</button></div></article>'}).join("")+'</div>':empty("취약 개념 없음"))}
 function chart(){const days=dashboard.activity,max=Math.max(1,...days.map(d=>d.count));return '<div class="chart" role="img" aria-label="최근 7일 학습 횟수">'+days.map((d,i)=>'<div class="chart-col"><span class="chart-count">'+d.count+'</span><div class="chart-bar" style="height:'+Math.max(3,Math.round(d.count/max*155))+'px"></div><span class="chart-label">'+(i===6?"오늘":new Intl.DateTimeFormat("ko-KR",{weekday:"short",timeZone:"Asia/Seoul"}).format(new Date(d.day+"T12:00:00+09:00")))+'</span></div>').join("")+'</div>'}
-function statsPage(){const s=dashboard.stats;return header("학습 통계")+metrics(s)+'<div class="stat-layout"><article class="card"><div class="card-header"><h2>최근 7일 학습량</h2></div>'+chart()+'</article><article class="card"><div class="card-header"><h2>과목별 정답률</h2></div>'+subjects().map(x=>'<div class="stat-subject"><div class="stat-subject-head"><span>'+esc(x.subject)+'</span><span>'+(x.accuracy===null?"학습 전":accuracy(x)+"%")+'</span></div><div class="bar"><i style="width:'+(x.accuracy===null?0:accuracy(x))+'%"></i></div></div>').join("")+'</article></div><article class="card history"><div class="card-header"><h2>최근 학습 기록</h2></div>'+(dashboard.history.length?dashboard.history.map(e=>'<div class="history-row"><div>'+esc(e.student_answer)+'<small>'+esc(e.subject)+'</small></div><span class="verdict '+esc(e.verdict)+'">'+esc(labels[e.verdict])+'</span><span class="time">'+date(e.reviewed_at_kst)+'</span></div>').join(""):notice("학습 기록 없음"))+'</article>'}
+function statsPage(){const s=dashboard.stats;return header("학습 통계")+dashboardStatus()+metrics(s)+'<div class="stat-layout"><article class="card"><div class="card-header"><h2>최근 7일 학습량</h2></div>'+chart()+'</article><article class="card"><div class="card-header"><h2>과목별 정답률</h2></div>'+subjects().map(x=>'<div class="stat-subject"><div class="stat-subject-head"><span>'+esc(x.subject)+'</span><span>'+(x.accuracy===null?"학습 전":accuracy(x)+"%")+'</span></div><div class="bar"><i style="width:'+(x.accuracy===null?0:accuracy(x))+'%"></i></div></div>').join("")+'</article></div><article class="card history"><div class="card-header"><h2>최근 학습 기록</h2></div>'+(dashboard.history.length?dashboard.history.map(e=>'<div class="history-row"><div>'+esc(e.student_answer)+'<small>'+esc(e.subject)+'</small></div><span class="verdict '+esc(e.verdict)+'">'+esc(labels[e.verdict])+'</span><span class="time">'+date(e.reviewed_at_kst)+'</span></div>').join(""):notice("학습 기록 없음"))+'</article>'}
 function render(){showAccountUI();if(!account){authPage();return}const r=route();$("profileName").textContent=account.username;$("breadcrumb").textContent=titles[r];$("todayDate").textContent=dt.format(new Date());$("navDue").textContent=dashboard?(dashboard.stats.due_reviews+dashboard.stats.new):"–";document.querySelectorAll("[data-nav]").forEach(b=>{b.classList.toggle("active",b.dataset.nav===r);if(b.matches("button")){if(b.dataset.nav===r)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}});
  if(r==="settings"){$("main").innerHTML=settingsPage();return}if(r==="personal"){$("main").innerHTML=personalPage();document.title="RecallForge · "+titles[r];return}if(r==="scope"){$("main").innerHTML=scopePage();updateScopeControls();document.title="RecallForge · "+titles[r];return}if(!dashboard){$("main").innerHTML=header("오늘의 학습")+(loading?'<div class="card empty">데이터를 불러오는 중…</div>':notice(error)+'<button class="primary" data-action="retry">다시 연결</button>');return}
  $("main").innerHTML=(r==="home"?home():r==="study"?study():r==="weak"?weakPage():statsPage());document.title="RecallForge · "+titles[r];
 }
-function advance(){if(busy||!session)return;if(session.result?.recorded||(session.result?.practice&&session.result?.verdict!=="uncertain"))session.done++;else session.skipped++;session.index++;session.result=null;session.answer="";session.rating="good";session.attempt=uuid();session.started=Date.now();error="";render()}
+function advance(){
+ if(busy||!session)return;
+ if(!session.result){
+   if(session.pending&&!confirm("채점 저장 여부가 아직 확인되지 않았습니다. 이 문제를 건너뛸까요? 기록 여부는 통계에서 확인할 수 있습니다."))return;
+   session.skipped++;session.outcomes[session.index]="skipped";
+ }
+ session.index++;session.result=null;session.pending=null;session.reviewError="";session.answer="";session.rating="good";session.attempt=uuid();session.started=Date.now();error="";render();
+}
+
 document.addEventListener("click",async e=>{
  const b=e.target.closest("button,a[data-nav]");if(!b||b.disabled||busy)return;
  if(b.dataset.action==="auth-switch"){authMode=authMode==="login"?"register":"login";authError="";render();return}
@@ -173,11 +279,12 @@ document.addEventListener("click",async e=>{
  case "personal-reject":await decidePersonal("rejected");break;
  case "next":case "skip":advance();break;
  case "retry":boot();break;
+ case "refresh-dashboard":void refreshReviewStats();break;
  case "logout":
    busy=true;try{await api("auth/logout",{method:"POST"});resetAccount();authError="";location.hash="home"}catch(e){error=e.message}finally{busy=false;render()}break;
  case "delete-key":
    if(!confirm("저장한 API 키를 삭제할까요?"))return;
-   busy=true;try{await api("account/api-key",{method:"DELETE"});account.api_key_saved=false;error="키를 삭제했습니다."}catch(e){error=e.message}finally{busy=false;render()}break;
+   busy=true;try{await api("account/api-key",{method:"DELETE"});account.api_key_saved=false;keyRejected=false;keyVerified=false;error="키를 삭제했습니다."}catch(e){error=e.message}finally{busy=false;render()}break;
  }
 });
 document.addEventListener("change",e=>{
@@ -200,14 +307,10 @@ document.addEventListener("submit",async e=>{
  }
  if(e.target.id==="keyForm"){
    const api_key=$("apiKey").value.trim();$("apiKey").value="";busy=true;error="";render();
-   try{await api("account/api-key",{method:"PUT",body:JSON.stringify({api_key})});account.api_key_saved=true;error="API 키 저장 완료."}
+   try{await api("account/api-key",{method:"PUT",body:JSON.stringify({api_key})});account.api_key_saved=true;keyRejected=false;keyVerified=false;if(session)session.reviewError="";error="API 키 저장 완료. 복습으로 돌아가 다시 채점하세요."}
    catch(err){error=err.message}finally{busy=false;render()}return;
  }
- if(e.target.id!=="answerForm"||!session||session.result)return;
- const q=session.questions[session.index];session.answer=$("answer").value.trim();if(!session.answer)return;
- busy=true;error="";render();
- try{session.result=await api("reviews",{method:"POST",body:JSON.stringify({question_id:q.question_id,question_version:q.question_version,attempt_id:session.attempt,answer:session.answer,self_rating:session.rating,practice:session.practice,duration_ms:Math.min(86400000,Date.now()-session.started)})});topicLoaded=false;try{await refresh()}catch{}}
- catch(err){error=err.message}finally{busy=false;render()}
+ if(e.target.id==="answerForm")await submitAnswer();
 });
 window.addEventListener("hashchange",()=>{render();if(account&&route()==="study"&&!session)loadTopics();if(account&&route()==="scope")loadScopeQuestions();if(account&&route()==="personal")loadPersonal();window.scrollTo(0,0)});
 async function boot(){
@@ -228,11 +331,11 @@ async function loadScopeQuestions(){
 }
 function scopePage(){
  const mode=dashboard?.mode;
- const disabled=busy||!mode||!account.api_key_saved;
+ const disabled=busy||!mode||!account.api_key_saved||keyRejected;
  const status=scopeTask?notice(scopeTask):notice(scopeNotice);
  let html=header("PDF로 문제 만들기")+
  '<article class="card account-card"><div class="card-header"><h2>학습 자료</h2></div>'+
- (!account.api_key_saved?notice("설정에서 Upstage API 키를 먼저 등록하세요."):"")+
+ (!account.api_key_saved||keyRejected?notice(keyRejected?"Upstage 인증에 실패했습니다. 설정에서 유효한 키를 다시 등록하세요.":"설정에서 Upstage API 키를 먼저 등록하세요."):"")+
  '<form id="pdfForm"><label class="answer-label" for="studyPdf">PDF 파일</label><input class="field" id="studyPdf" type="file" accept="application/pdf,.pdf" required '+(disabled?"disabled":"")+'>'+
  '<label class="answer-label" for="scopePages">PDF 페이지 범위</label><input class="field" id="scopePages" type="text" maxlength="100" placeholder="예: 15-16 또는 1-3,5" '+(disabled?"disabled":"")+'>'+
  '<p class="help">20MB 이하, 최대 10페이지. 비워 두면 10페이지 이하 문서 전체를 분석합니다.</p>'+
@@ -263,7 +366,7 @@ function updateScopeControls(){
  const button=$("scopeGenerate"),count=$("scopeCount");if(!button||!scopeData)return;
  const n=scopeSelected.size;
  if(count)count.textContent=n+"개 선택 · Chat 최대 "+(1+2*n)+"회, 임베딩 최대 1회";
- button.disabled=busy||!n||!dashboard?.mode||!account?.api_key_saved||
+ button.disabled=busy||!n||!dashboard?.mode||!account?.api_key_saved||keyRejected||
      (scopeData.status==="partial"&&!$("allowPartial")?.checked);
 }
 async function analyzePdf(){
@@ -346,7 +449,7 @@ async function decidePersonal(decision){
  finally{busy=false;render()}
 }
 function weakControls(){
- return '<article class="card"><div class="card-header"><h2>취약 개념 추가 출제</h2><button class="primary" data-action="weak-generate" '+(busy||!account.api_key_saved?"disabled":"")+'>문제 만들기</button></div><p class="help">두 번 이상 어려움을 겪은 주제 중 하나를 선택해 자동 출제합니다. 본인 API 키로 검색·생성·검수 비용이 발생합니다.</p>'+
+ return '<article class="card"><div class="card-header"><h2>취약 개념 추가 출제</h2><button class="primary" data-action="weak-generate" '+(busy||!account.api_key_saved||keyRejected?"disabled":"")+'>문제 만들기</button></div><p class="help">두 번 이상 어려움을 겪은 주제 중 하나를 선택해 자동 출제합니다. 본인 API 키로 검색·생성·검수 비용이 발생합니다.</p>'+
   (weakResult?notice(weakResult)+'<button class="secondary" data-nav="personal">내 문제 검수</button>':"")+notice(error)+'</article>';
 }
 async function generateWeak(){
