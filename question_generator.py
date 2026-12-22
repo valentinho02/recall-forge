@@ -25,10 +25,11 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from source_quality import curated_ranges, eligible_sql, SUBJECT_RULES
 from vector_store import db_connect, load_env, active_corpus, upstage_client
 
 DEFAULT_MODEL = "solar-mini-4-5"
-PROMPT_VERSION = "cloze-extractive-v2"
+PROMPT_VERSION = "cloze-extractive-v3"
 DEFAULT_COLLECTION = "study"
 BLANK = "____"
 # The answer label at the beginning of a line separates O/X propositions from
@@ -221,15 +222,42 @@ def contiguous_match(source: str, fragment: str) -> tuple[int,int]:
     return positions[start],positions[start+len(needle)-1]+1
 
 
+# A quotation explicitly repudiated by its surrounding text is not evidence.
+# Match only the identifiable quoted proposition and rejection, not the rest
+# of the explanatory paragraph. This applies to existing questions as well.
+REJECTED_QUOTE = re.compile(
+    r"‘[^’]{10,500}’\s*(?:는|라는)\s*법리(?:\s*\([^)]*\))?\s*"
+    r"(?:는|은)\s*타당하지\s*않다"
+)
+
+def without_rejected_quotes(ranges: list[EvidenceRange]) -> list[EvidenceRange]:
+    safe = []
+    for r in ranges:
+        start = 0
+        for m in REJECTED_QUOTE.finditer(r.text):
+            if len(compact(r.text[start:m.start()])) >= 20:
+                safe.append(EvidenceRange(r.text[start:m.start()], r.offset + start))
+            start = m.end()
+        if len(compact(r.text[start:])) >= 20:
+            safe.append(EvidenceRange(r.text[start:], r.offset + start))
+    return safe
+
 def candidate_ranges(chunk: dict) -> list[EvidenceRange]:
     text = chunk["content"]
     if not chunk["eligible_for_auto_quiz"] or chunk["needs_review"]:
-        return []
-    # A flagged comparison table is never accepted for automatic generation.
+        if not chunk["needs_review"]:
+            return []
+        # Only the exact reviewed spans, never the rest of a flagged chunk.
+        return [EvidenceRange(text[a:b], a) for a,b in curated_ranges(chunk)
+                if 20 <= len(compact(text[a:b])) <= 350
+                and not UNSAFE_FRAGMENT.search(text[a:b])
+                and not LEGACY_TABLE.search(text[a:b]) and "|" not in text[a:b]
+                and not REJECTED_QUOTE.search(text[a:b])
+                and formula_text_safe(text[a:b])]
     if LEGACY_TABLE.search(text):
         return []
     if chunk["subject"] != "민법" or not OX_NEW.search(text):
-        return [EvidenceRange(text,0)] if len(compact(text))>=20 else []
+        return without_rejected_quotes([EvidenceRange(text,0)])
     regions = []
     for m in OX_EXPLANATION.finditer(text):
         start = m.end()
@@ -237,11 +265,10 @@ def candidate_ranges(chunk: dict) -> list[EvidenceRange]:
         next_answer = OX_EXPLANATION.search(text,start)
         end = min([len(text)] + [x.start() for x in (next_question,next_answer) if x])
         region = text[start:end]
-        # Some O/X items give only a case citation, not an explanatory proposition.
         if len(compact(region)) < 35 or re.fullmatch(r"\s*대판\s*[\d. ,다므두나카허가-]+[.\s]*",region):
             continue
         regions.append(EvidenceRange(region,start))
-    return regions
+    return without_rejected_quotes(regions)
 
 
 def find_evidence(ranges: list[EvidenceRange], fragment: str) -> tuple[EvidenceRange,int,int]:
@@ -295,6 +322,29 @@ def braces_balanced(text: str) -> bool:
     return depth==0
 
 
+def latex_spans(text: str) -> list[tuple[int,int]]:
+    """Return indivisible fraction/root/script intervals, rejecting truncated commands."""
+    spans = []
+    for m in re.finditer(r"\\(?:frac|dfrac|tfrac|sqrt)\b", text):
+        j = m.end()
+        n = 1 if m.group().endswith("sqrt") else 2
+        for _ in range(n):
+            while j < len(text) and text[j].isspace():
+                j += 1
+            if j >= len(text) or text[j] != "{":
+                raise CandidateError("incomplete_latex_command")
+            depth = 1
+            j += 1
+            while j < len(text) and depth:
+                depth += (text[j] == "{") - (text[j] == "}")
+                j += 1
+            if depth:
+                raise CandidateError("incomplete_latex_command")
+        spans.append((m.start(),j))
+    spans.extend((m.start(),m.end()) for m in re.finditer(
+        r"[A-Za-z0-9α-ωΑ-Ω](?:[_^]\{[^{}]+\})+",text))
+    return spans
+
 def formula_text_safe(text: str) -> bool:
     # Obvious extraction failures are never "repaired" by guessing. Preserve
     # real superscripts, subscripts, minus signs, Greek letters and Unicode units.
@@ -308,7 +358,13 @@ def formula_text_safe(text: str) -> bool:
         elif c in pairs:
             if not stack or stack.pop() != pairs[c]:
                 return False
-    return not stack
+    if stack:
+        return False
+    try:
+        latex_spans(text)
+    except CandidateError:
+        return False
+    return True
 
 
 def hash_text(*items: str) -> str:
@@ -335,12 +391,20 @@ def valid_candidate(chunk: dict, ranges: list[EvidenceRange], item: dict,
         raise CandidateError("unsafe_fragment")
     r,a,b=find_evidence(ranges,evidence_display)
     original=r.text[a:b]
+    if chunk["needs_review"] and (a != 0 or b != len(r.text)):
+        raise CandidateError("curated_span_must_be_complete")
     # Evidence containing a raw pipe-separated table row is likely ambiguous.
     # (A normal science formula written with a pipe separator may be skipped.)
     if "|" in original or LEGACY_TABLE.search(original):
         raise CandidateError("ambiguous_table")
     if chunk["subject"] in {"물리","화학","생물","지구과학"} and not formula_text_safe(evidence_display):
         raise CandidateError("unsafe_science_notation")
+    # A dangling reference to a regulation cannot be answered independently.
+    # A named provision must occur before the reference within the evidence.
+    if chunk["subject"] in {"민법","특허법","상표법","디자인보호법"}:
+        ref = re.search(r"위\s*규정", evidence_display)
+        if ref and not re.search(r"제\s*\d+\s*조",evidence_display[:ref.start()]):
+            raise CandidateError("unresolved_legal_reference")
     if not braces_balanced(evidence_display):
         raise CandidateError("unbalanced_formula")
     x,y=contiguous_match(evidence_display,answer_display)
@@ -354,6 +418,13 @@ def valid_candidate(chunk: dict, ranges: list[EvidenceRange], item: dict,
     for m in re.finditer(r"\\[A-Za-z]+",evidence_display):
         if (m.start()<x<m.end()) or (m.start()<y<m.end()):
             raise CandidateError("split_latex_command")
+    if chunk["subject"] in {"물리","화학","생물","지구과학"}:
+        for a0,b0 in latex_spans(evidence_display):
+            if a0 < y and x < b0 and not (x <= a0 and b0 <= y):
+                raise CandidateError("split_latex_expression")
+        for m in re.finditer(r"(?<!\d)\d+(?:\.\d+)?",evidence_display):
+            if m.start()<y and x<m.end() and not (x<=m.start() and m.end()<=y):
+                raise CandidateError("split_number")
     question=evidence_display[:x]+BLANK+evidence_display[y:]
     answer=evidence_display[x:y]
     if (question.count(BLANK)!=1 or len(compact(question.replace(BLANK,"")))<15
@@ -393,6 +464,8 @@ def prompt_payload(chunk: dict,ranges: list[EvidenceRange],n: int,existing: list
     return json.dumps({
         "instructions":f"최대 {n}개의 중복되지 않는 빈칸 문제 후보를 선택하라.",
         "subject":chunk["subject"],"source":chunk["source"],"pages":chunk["pages"],
+        "subject_rule": SUBJECT_RULES.get(chunk["subject"], ""),
+        "curated_span_rule": "검수된 구절은 전체를 evidence로 사용한다." if chunk["needs_review"] else "",
         "DATA":[r.text for r in ranges],
         "existing_questions":[{"question":r["question_text"],"answer":r["answer"]} for r in existing],
     },ensure_ascii=False)
@@ -434,7 +507,7 @@ def select_chunks(conn,collection: str,corpus: str,model: str,subject: str|None,
     params=[model,PROMPT_VERSION,collection,corpus,per_chunk]
     clauses=[
         "c.collection=%s","c.corpus_id=%s",
-        "c.eligible_for_auto_quiz=TRUE","c.needs_review=FALSE",
+        eligible_sql("c"),
         "COALESCE(q.n,0)<%s",
     ]
     if subject:
@@ -500,11 +573,11 @@ def save_questions(conn,collection,corpus,chunk_id,model,requested,valid,per_chu
     if not row or row["active_corpus"]!=corpus:
         raise RuntimeError("생성 중 활성 학습 자료 버전이 변경되었습니다. 현재 요청을 중단합니다.")
     c=conn.execute("""
-        SELECT eligible_for_auto_quiz,needs_review
+        SELECT chunk_id,subject,source,page,pages,heading,content,metadata,eligible_for_auto_quiz,needs_review
         FROM recallforge.study_chunks
         WHERE collection=%s AND corpus_id=%s AND chunk_id=%s FOR UPDATE
     """,(collection,corpus,chunk_id)).fetchone()
-    if not c or not c["eligible_for_auto_quiz"] or c["needs_review"]:
+    if not c or not candidate_ranges(c):
         raise RuntimeError("생성 중 청크 검토 상태가 변경되었습니다. 저장하지 않습니다.")
     count=conn.execute("""
         SELECT count(*) AS n FROM recallforge.questions AS base
@@ -516,6 +589,13 @@ def save_questions(conn,collection,corpus,chunk_id,model,requested,valid,per_chu
     for q in valid:
         if len(saved)>=remain:
             break
+        ranges = candidate_ranges(c)
+        a,b = q["evidence_start"],q["evidence_end"]
+        if c["content"][a:b] != q["evidence"] or not any(
+                r.offset<=a<b<=r.offset+len(r.text) and
+                (not c["needs_review"] or (a==r.offset and b==r.offset+len(r.text)))
+                for r in ranges):
+            raise RuntimeError("생성 중 원문 검수 범위가 변경되었습니다.")
         row=conn.execute(INSERT_QUESTION,insert_params(q)).fetchone()
         if row:
             saved.append(q["question_id"])
@@ -629,6 +709,12 @@ def question_stats(conn,collection:str,corpus:str)->dict:
 
 
 def review_question(conn,collection:str,corpus:str,question_id:str,status:str)->dict:
+    if status=="approved":
+        from question_refiner import fetch_question
+        from answer_evaluator import preflight
+        row=fetch_question(conn,collection,corpus,question_id,lock=True)
+        if issue:=preflight(row):
+            raise ValueError("원문 검증에 실패한 문제는 승인할 수 없습니다: "+issue)
     result=conn.execute("""
         UPDATE recallforge.questions
         SET review_status=%s, reviewed_at=now()
@@ -649,7 +735,7 @@ def main()->int:
     parser.add_argument("--collection",default=DEFAULT_COLLECTION)
     subs=parser.add_subparsers(dest="command",required=True)
     subs.add_parser("init",help="문제와 생성 이력 테이블 생성")
-    gen=subs.add_parser("generate",help="검토 플래그가 없는 청크에 대해 빈칸 문제 초안 생성")
+    gen=subs.add_parser("generate",help="출제 가능한 원문과 검수 범위에서 빈칸 문제 초안 생성")
     gen.add_argument("--subject")
     gen.add_argument("--model",default=None,help="Upstage chat 모델 (기본: solar-mini-4-5)")
     gen.add_argument("--limit",type=int,default=5,help="한 번에 처리하는 청크 수 (기본 5)")

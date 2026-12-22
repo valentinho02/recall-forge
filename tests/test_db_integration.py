@@ -22,6 +22,49 @@ from weak_question_generator import init_weak_tables
 URL=os.getenv("RECALLFORGE_INTEGRATION_DB_URL","")
 @unittest.skipUnless(URL,"No dedicated PostgreSQL integration database configured")
 class DBIntegration(unittest.TestCase):
+    def test_quality_pack_apply_atomic_idempotent(self):
+        if urlsplit(URL).path != "/recallforge_ci":
+            self.fail("Integration test requires the disposable recallforge_ci database")
+        from argparse import Namespace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import json
+        from pgvector import Vector
+        from psycopg.types.json import Jsonb
+        from source_quality import sha,KEY
+        from quality_improvement import run
+        from review_scheduler import read_cards
+        sid=uuid4().hex[:10]; collection="quality_"+sid; corpus="quality_corpus_"+sid
+        text="기체 분자의 운동에서 조건에 따른 압력과 부피 사이의 관계를 설명한다."
+        answer="압력과 부피"; start=text.index(answer); cid="quality_"+sid
+        body=text+"\n그림 | 검토 필요"
+        pack={"schema_version":"recallforge-quality-v1","corpus_id":corpus,"items":[{
+            "chunk_id":cid,"subject":"화학","content_sha256":sha(body),"start":0,
+            "end":len(text),"span_sha256":sha(text),"answer_start":start,
+            "answer_end":start+len(answer),"concept":"기체","difficulty":"medium"}]}
+        with TemporaryDirectory() as d, patch.dict(os.environ,{"DATABASE_URL":URL}):
+            path=Path(d)/"pack.json";path.write_text(json.dumps(pack))
+            with db_connect() as conn:
+                init_db(conn);init_questions(conn);init_refinements(conn);init_rag(conn);init_weak_tables(conn);init_tables(conn)
+                conn.execute("INSERT INTO recallforge.collections(name,active_corpus) VALUES(%s,%s)",(collection,corpus))
+                conn.execute(UPSERT_CHUNK,(collection,corpus,cid,"fixture.pdf","화학",1,[1],"기체",
+                    body,True,False,UPSTAGE_PASSAGE,Vector([1.0]+[0.0]*1023),Jsonb({})))
+            args=Namespace(pack=path,collection=collection,command="preview",show=False)
+            self.assertEqual(run(args)["planned_drafts"],1)
+            with db_connect() as conn:
+                self.assertEqual(conn.execute("SELECT metadata FROM recallforge.study_chunks WHERE chunk_id=%s",(cid,)).fetchone()["metadata"],{})
+            args.command="apply";args.execute=True
+            self.assertEqual(run(args)["saved_drafts"],1)
+            self.assertEqual(run(args)["saved_drafts"],0)
+            with db_connect() as conn:
+                c=conn.execute("SELECT * FROM recallforge.study_chunks WHERE chunk_id=%s",(cid,)).fetchone()
+                self.assertTrue(c["needs_review"]);self.assertFalse(c["eligible_for_auto_quiz"])
+                self.assertEqual(c["content"],body);self.assertIn(KEY,c["metadata"])
+                self.assertEqual(search_chunks(conn,collection,[1.0]+[0.0]*1023,subject="화학",eligible_only=True)[0]["chunk_id"],cid)
+                user=create_account(conn,"quality_"+sid,"fixture-password-123")
+                self.assertEqual(len(read_cards(conn,collection,corpus,user.user_id,"test")),1)
+                self.assertEqual(len(read_cards(conn,collection,corpus,user.user_id,"study")),0)
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()["n"],0)
     def test_real_vector_db_personal_approval_and_fsrs(self):
         if urlsplit(URL).path != "/recallforge_ci":
             self.fail("Integration test requires the disposable recallforge_ci database")

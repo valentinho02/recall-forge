@@ -5,6 +5,8 @@ No schema migration, question generation or paid API call at import/startup.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import logging
 import hashlib
 import time
@@ -334,9 +336,9 @@ def subject_catalog(conn, collection, corpus, user, mode, cards, at):
     Source counts aren't question counts. Only read_cards provides the playable
     inventory. Never count another learner's personal questions or expose answers.
     """
-    source_rows = conn.execute("""
+    source_rows = conn.execute(f"""
         SELECT subject, count(*) AS chunks,
-               count(*) FILTER (WHERE eligible_for_auto_quiz AND NOT needs_review) AS eligible_chunks,
+               count(*) FILTER (WHERE {eligible_sql()}) AS eligible_chunks,
                count(*) FILTER (WHERE needs_review) AS review_chunks
         FROM recallforge.study_chunks
         WHERE collection=%s AND corpus_id=%s

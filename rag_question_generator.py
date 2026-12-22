@@ -7,6 +7,8 @@ Do not use the uploaded PDF itself as reference evidence.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql, SUBJECT_RULES
+
 import argparse
 import json
 import math
@@ -34,7 +36,7 @@ from review_scheduler import init_review_tables, verify_user
 from answer_evaluator import preflight
 from scope_analyzer import SUBJECTS, MAX_OUTPUT_BYTES, topic_id, clean_label
 
-PROMPT_VERSION = "scope-rag-cloze-v2"
+PROMPT_VERSION = "scope-rag-cloze-v3"
 PLAN_VERSION = "recallforge-retrieval-plan-v1"
 MAX_TOPICS = 20
 EMBED_BATCH = 16
@@ -239,8 +241,7 @@ def fuse_results(topic: dict, results: list[list[dict]], *, min_similarity: floa
         seen=set()
         for rank,row in enumerate(rows,1):
             cid=row.get("chunk_id")
-            if (not isinstance(cid,str) or cid in seen or row.get("subject")!=topic["subject"]
-                    or row.get("eligible_for_auto_quiz") is not True or row.get("needs_review") is not False):
+            if (not isinstance(cid,str) or cid in seen or row.get("subject")!=topic["subject"]):
                 continue
             seen.add(cid)
             try:
@@ -288,8 +289,8 @@ def retrieve(client, collection: str, corpus: str, topics: list[dict], *,
     # Preflight subject counts before spending embedding API costs.
     with db_connect() as conn:
         lock_corpus(conn,collection,corpus)
-        rows=conn.execute("""SELECT subject,count(*) AS n FROM recallforge.study_chunks
-            WHERE collection=%s AND corpus_id=%s AND eligible_for_auto_quiz AND NOT needs_review
+        rows=conn.execute(f"""SELECT subject,count(*) AS n FROM recallforge.study_chunks
+            WHERE collection=%s AND corpus_id=%s AND {eligible_sql()}
             GROUP BY subject""",(collection,corpus)).fetchall()
     eligible={r["subject"] for r in rows if r["n"]>0}
     selected=[t for t in topics if t["subject"] in eligible]
@@ -347,8 +348,9 @@ def generate_candidate(client,model,refiner_model,collection,corpus,topic,source
     if not sources:
         return {"card":None,"outcome":"skipped","reason":"no_eligible_relevant_source","chat_calls":0}
     scope={"subject":topic["subject"],"topic":topic["topic"]}
-    payload={"scope":scope,"sources":[{"source_chunk_id":s["chunk_id"],"pages":s["pages"],
-              "source_ranges":[r.text for r in candidate_ranges(s)]} for s in sources],
+    payload={"scope":scope,"subject_rule": SUBJECT_RULES.get(topic["subject"], ""), "sources":[{"source_chunk_id":s["chunk_id"],"pages":s["pages"],
+              "source_ranges":[r.text for r in candidate_ranges(s)],
+              "curated_span_rule":"검수된 구절은 전체를 evidence로 사용한다." if s["needs_review"] else ""} for s in sources],
              "existing_questions":[{"question":q["question_text"],"answer":q["answer"]} for q in existing
                                    if q["chunk_id"] in {s["chunk_id"] for s in sources}][:24]}
     # Scope pages, learner ID, student answers and uploaded-PDF passage never sent.

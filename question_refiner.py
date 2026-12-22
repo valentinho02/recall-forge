@@ -15,6 +15,8 @@ Requires question_generator.py, vector_store.py and the same project .env.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql, SUBJECT_RULES
+
 import argparse
 import json
 import os
@@ -28,7 +30,7 @@ from question_generator import (
     valid_candidate,
 )
 
-PROMPT_VERSION = "cloze-refiner-v1"
+PROMPT_VERSION = "cloze-refiner-v2"
 SCORE_WEIGHTS = {
     "source_fidelity": 30,
     "answer_clarity": 25,
@@ -214,13 +216,21 @@ def input_hash(row: dict) -> str:
 
 
 def source_payload(row: dict) -> dict:
-    """Supply only the validated source ranges, never the raw excluded O/X stems."""
+    """Supply validated ranges. Discard obsolete, ungrounded extra explanation."""
+    ranges = candidate_ranges(row)
+    original = {k: row[k] for k in ("question_text","answer","concept","difficulty",
+                                    "evidence","explanation","evidence_pages")}
+    parts = row["explanation"].split("\n\n추가 근거: ")
+    if any(not any(compact(part) in compact(r.text) for r in ranges)
+           for part in parts if part.strip()):
+        original["explanation"] = row["evidence"] if any(
+            compact(row["evidence"]) in compact(r.text) for r in ranges) else ""
     return {
         "subject": row["subject"], "source": row["source"], "pages": row["pages"],
-        "source_ranges": [r.text for r in candidate_ranges(row)],
-        "original_question": {k: row[k] for k in
-                              ("question_text", "answer", "concept", "difficulty",
-                               "evidence", "explanation", "evidence_pages")},
+        "subject_rule": SUBJECT_RULES.get(row["subject"], ""),
+        "curated_span_rule": "검수된 구절은 전체를 evidence로 사용한다." if row["needs_review"] else "",
+        "source_ranges": [r.text for r in ranges],
+        "original_question": original,
     }
 
 
@@ -336,7 +346,7 @@ def select_drafts(conn, collection: str, corpus: str, model: str,
                   subject: str | None, question_id: str | None, limit: int) -> list[dict]:
     clauses = [
         "q.collection=%s", "q.corpus_id=%s", "q.review_status='draft'",
-        "c.eligible_for_auto_quiz", "NOT c.needs_review",
+        eligible_sql("c"),
         """NOT EXISTS (SELECT 1 FROM recallforge.question_refinements r
            WHERE r.question_id=q.question_id AND r.model=%s AND r.prompt_version=%s)""",
     ]
@@ -551,3 +561,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

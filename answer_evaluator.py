@@ -17,6 +17,8 @@ review_scheduler.py will own persistence and spaced repetition).
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import argparse
 import re
 import sys
@@ -251,8 +253,7 @@ def evaluate_answer(client, model: str, row: dict, student_answer: str,
 def select_quiz_rows(conn, collection: str, corpus: str, subject: str | None,
                      allow_draft: bool, limit: int) -> list[dict]:
     filters = [
-        "q.collection=%s", "q.corpus_id=%s", "c.eligible_for_auto_quiz",
-        "NOT c.needs_review",
+        "q.collection=%s", "q.corpus_id=%s", eligible_sql("c"),
         "q.review_status IN ('approved','draft')" if allow_draft else "q.review_status='approved'",
     ]
     args = [collection, corpus]
@@ -357,3 +358,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -23,6 +23,8 @@ HTTP/mobile layer must authenticate users and derive the ID server-side.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import argparse
 import hashlib
 import json
@@ -394,7 +396,7 @@ LEFT JOIN recallforge.personal_question_decisions pd
     shared_status = "q.review_status IN ('approved','draft')" if mode == "test" else "q.review_status='approved'"
     personal_status = "q.review_status IN ('approved','draft')" if mode == "test" else """(
        q.review_status='approved' OR (q.review_status='draft' AND pd.decision='approved'))"""
-    where = ["q.collection=%s", "q.corpus_id=%s", "c.eligible_for_auto_quiz", "NOT c.needs_review",
+    where = ["q.collection=%s", "q.corpus_id=%s", eligible_sql("c"),
              f"""((q.question_scope='shared' AND {shared_status})
                  OR (q.question_scope='personal' AND {personal_status}
                  AND pd.decision IS DISTINCT FROM 'rejected' AND EXISTS (

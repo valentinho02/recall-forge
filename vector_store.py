@@ -16,6 +16,8 @@ Database credentials and the Upstage key come from environment variables.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import argparse
 import hashlib
 import json
@@ -292,10 +294,11 @@ def ingest(conn, collection: str, chunks: list[dict], vectors) -> str:
 
 def stats(conn, collection: str) -> dict:
     corpus = active_corpus(conn,collection)
-    subjects = conn.execute("""
+    subjects = conn.execute(f"""
         SELECT subject, count(*) AS chunks,
                count(*) FILTER (WHERE needs_review) AS needs_review,
-               count(*) FILTER (WHERE eligible_for_auto_quiz) AS auto_quiz_candidates
+               count(*) FILTER (WHERE eligible_for_auto_quiz) AS auto_quiz_candidates,
+               count(*) FILTER (WHERE needs_review AND {eligible_sql()}) AS curated_chunks
         FROM recallforge.study_chunks
         WHERE collection=%s AND corpus_id=%s
         GROUP BY subject ORDER BY subject
@@ -307,6 +310,7 @@ def stats(conn, collection: str) -> dict:
         "total_chunks":total,
         "needs_review":sum(row["needs_review"] for row in subjects),
         "auto_quiz_candidates":sum(row["auto_quiz_candidates"] for row in subjects),
+        "curated_chunks":sum(row["curated_chunks"] for row in subjects),
         "subjects":subjects,
     }
 
@@ -347,7 +351,7 @@ def search_chunks(conn, collection: str, query_vector, *, subject: str | None = 
         conditions.append("subject=%s")
         params.append(subject)
     if eligible_only:
-        conditions.append("eligible_for_auto_quiz=TRUE")
+        conditions.append(eligible_sql())
     params.extend([vector,top_k])
     sql = """
         SELECT chunk_id, source, subject, page, pages, heading, content AS text,
@@ -509,3 +513,4 @@ def main() -> int:
 
 if __name__=="__main__":
     raise SystemExit(main())
+
