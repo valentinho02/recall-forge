@@ -7,7 +7,7 @@ const titles={home:"오늘의 학습",study:"오늘의 복습",weak:"취약 개�
 const labels={correct:"정답",partial:"부분정답",incorrect:"오답",uncertain:"검토 필요"};
 const difficulty={easy:"쉬움",medium:"보통",hard:"어려움"};
 const symbols={"민법":"法","특허법":"特","상표법":"商","디자인보호법":"設","물리":"物","화학":"化","생물":"生","지구과학":"地"};
-let dashboard=null, session=null, busy=false, loading=true, error="", filter="전체";
+let dashboard=null, session=null, busy=false, queueLoading=false, loading=true, error="", filter="전체";
 let account=null, authMode="login", topics=[], catalog=[], chosenSubject="", chosenTopics=new Set(),
   questionLimit=10, practice=false, topicLoaded=false, topicLoading=false, topicRequest=0, topicLoadError="", authError="";
 function showAccountUI(){ $("authScreen").hidden=!!account; $("appShell").hidden=!account; $("mobileNav").hidden=!account; }
@@ -49,7 +49,7 @@ function missingQuestions(s){
    (s.eligible_chunks>0?'<button class="secondary" data-nav="scope">PDF로 문제 만들기</button>':'')+'</div></div>';
 }
 async function loadTopics(){
- if(!account||topicLoaded||topicLoading)return;
+ if(!account||topicLoaded||topicLoading||queueLoading)return;
  const request=++topicRequest;topicLoading=true;topicLoadError="";topics=[];
  if(route()==="study"&&!session)render();
  try{
@@ -125,11 +125,11 @@ function home(){
 }
 function uuid(){if(crypto.randomUUID)return crypto.randomUUID();const x=crypto.getRandomValues(new Uint8Array(16));x[6]=(x[6]&15)|64;x[8]=(x[8]&63)|128;const h=Array.from(x,z=>z.toString(16).padStart(2,"0")).join("");return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20)}
 async function startStudy(subject="",id="",selected=[],free=false,limit=10){
- if(busy)return;if(!account.api_key_saved){navigate("settings");error="채점에 사용할 Upstage API 키를 먼저 등록하세요.";render();return}busy=true;error="";session=null;navigate("study");render();
+ if(busy)return;if(!account.api_key_saved){navigate("settings");error="채점에 사용할 Upstage API 키를 먼저 등록하세요.";render();return}busy=true;queueLoading=true;error="";session=null;navigate("study");render();
  try{const params=new URLSearchParams({limit:String(limit),new_limit:String(limit),practice:String(free)});for(const t of selected)params.append("topic",t);if(subject)params.set("subject",subject);if(id)params.set("question_id",id);
  const result=await api("queue?"+params);if(!result.questions.length){error=free?"선택한 범위에 학습 가능한 문제가 없습니다.":"지금 복습할 문제가 없습니다. 다른 과목을 선택하거나 자유 복습을 이용하세요.";topicLoaded=false;return;}session={questions:result.questions,index:0,done:0,skipped:0,subject,practice:free,attempt:uuid(),answer:"",rating:"good",result:null,started:Date.now()};}
  catch(e){error=e.message}
- finally{busy=false;render();if(route()==="study"&&!session&&!topicLoaded)loadTopics()}
+ finally{queueLoading=false;busy=false;render();if(route()==="study"&&!session&&!topicLoaded)loadTopics()}
 }
 function quizQueue(){return '<aside class="card"><div class="card-header"><h2>이번 복습</h2><span class="pill">'+session.done+' / '+session.questions.length+'</span></div><div class="queue-list">'+session.questions.map((q,i)=>'<div class="queue-entry '+(i===session.index?"current":i<session.index?"done":"")+'"><span class="queue-dot"></span><span>'+esc(q.subject)+' · '+(i+1)+'번</span></div>').join("")+'</div></aside>'}
 function gradeResult(){const r=session.result;return '<div class="feedback '+esc(r.verdict)+'"><h3 class="feedback-title">'+esc(labels[r.verdict]||r.verdict)+'</h3><p>입력한 답: '+esc(session.answer)+'</p>'+(r.reference_answer?'<p>모범 답: <span class="reference">'+esc(r.reference_answer)+'</span></p>':'')+'<p>'+esc(r.reason)+'</p>'+(r.feedback?'<p>'+esc(r.feedback)+'</p>':'')+'</div>'+notice(r.practice?"자유 복습 · 복습 주기 유지":r.recorded?'다음 복습: '+date(r.next_due_at_kst):"채점이 불확실하여 복습 기록에 반영하지 않았습니다.")+'<div class="action-row"><button class="primary" data-action="next">다음 문제</button></div>'}
