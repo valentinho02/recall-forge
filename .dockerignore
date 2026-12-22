@@ -4,3 +4,4 @@
 !web/
 !web/**
 !Dockerfile
+!quality_pack_v1.json

@@ -60,6 +60,8 @@ class DBIntegration(unittest.TestCase):
                 c=conn.execute("SELECT * FROM recallforge.study_chunks WHERE chunk_id=%s",(cid,)).fetchone()
                 self.assertTrue(c["needs_review"]);self.assertFalse(c["eligible_for_auto_quiz"])
                 self.assertEqual(c["content"],body);self.assertIn(KEY,c["metadata"])
+                from pgvector.psycopg import register_vector
+                register_vector(conn)
                 self.assertEqual(search_chunks(conn,collection,[1.0]+[0.0]*1023,subject="화학",eligible_only=True)[0]["chunk_id"],cid)
                 user=create_account(conn,"quality_"+sid,"fixture-password-123")
                 self.assertEqual(len(read_cards(conn,collection,corpus,user.user_id,"test")),1)
