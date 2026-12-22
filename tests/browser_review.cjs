@@ -57,17 +57,17 @@ const q={question_id:"q_physics",subject:"물리",question_text:"힘은 ____과 
   assert.equal(await page.locator(".subject-grid [data-subject]").count(),8);
   // Source-only subjects are navigable, never counted as quiz questions.
   await page.locator('[data-subject="화학"]').click();
-  await page.getByText("화학 · 문제 미생성",{exact:true}).waitFor();
+  await page.locator(".availability-notice").getByText("화학 · 문제 미생성",{exact:true}).waitFor();
   assert.equal(await page.locator("#subjectSelect option").count(),9);
   assert(await page.locator('[data-action="start-selected"]').isDisabled());
   assert(await page.getByRole("button",{name:"PDF로 문제 만들기",exact:true}).isVisible());
   await page.locator("#subjectSelect").selectOption("디자인보호법");
-  await page.getByText("디자인보호법 · 원문 검수 필요",{exact:true}).waitFor();
+  await page.locator(".availability-notice").getByText("디자인보호법 · 원문 검수 필요",{exact:true}).waitFor();
   assert(await page.locator('[data-action="start-selected"]').isDisabled());
   await page.locator("#subjectSelect").selectOption("상표법");
-  await page.getByText("상표법 · 공용 문제 승인 필요",{exact:true}).waitFor();
+  await page.locator(".availability-notice").getByText("상표법 · 공용 문제 승인 필요",{exact:true}).waitFor();
   await page.locator("#subjectSelect").selectOption("특허법");
-  await page.getByText("특허법 · 내 문제 검수 필요",{exact:true}).waitFor();
+  await page.locator(".availability-notice").getByText("특허법 · 내 문제 검수 필요",{exact:true}).waitFor();
   assert(await page.getByRole("button",{name:"내 문제 검수",exact:true}).isVisible());
   await page.locator("#subjectSelect").selectOption("물리");
   await page.getByText(/지금 이 범위에는 예정된 복습/).waitFor();
