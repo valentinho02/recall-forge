@@ -17,6 +17,8 @@ review_scheduler.py will own persistence and spaced repetition).
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import argparse
 import re
 import sys
@@ -37,7 +39,7 @@ VERDICTS = ("correct", "partial", "incorrect", "uncertain")
 QUESTION_ISSUES = ("none", "ambiguous", "source_conflict", "unsupported", "ocr", "other")
 MAX_ANSWER_LENGTH = 1000
 
-SYSTEM_PROMPT = """너는 변리사 시험 복습용 빈칸 문제의 엄격하고 공정한 의미 기반 채점자다.
+SYSTEM_PROMPT = """너는 다양한 과목의 시험 복습용 빈칸 문제의 엄격하고 공정한 의미 기반 채점자다.
 목표는 정답 문자열과 사용자의 철자가 일치하는지 보는 것이 아니라, 사용자가 해당 빈칸에
 필요한 핵심 지식을 실제로 알고 있는지 판단하는 것이다.
 
@@ -150,6 +152,9 @@ def valid_grade_shape(data: dict) -> bool:
 
 def preflight(row: dict) -> str | None:
     """Refuse to grade an ungrounded or disallowed question, not the student."""
+    if row.get("question_type") == "short_answer":
+        from concept_quality import concept_preflight
+        return concept_preflight(row)
     ranges = candidate_ranges(row)
     if not ranges:
         return "source_not_eligible"
@@ -227,7 +232,15 @@ def evaluate_answer(client, model: str, row: dict, student_answer: str,
         payload["student_answer"] = student_answer
         # Every substantive answer, even exact match, passes through this API.
         called = True
-        data, usage = call_json(client, model, SYSTEM_PROMPT, payload, RESPONSE_FORMAT, max_tokens=1800)
+        prompt = SYSTEM_PROMPT
+        if row.get("question_type") == "short_answer":
+            prompt += """
+[서술형/단답형 문제] 이 문제에는 빈칸이 없다. 위의 빈칸 관련 규칙 대신
+질문 자체에서 명시한 대상, 조건, 요청한 답의 범위를 기준으로 필수 요소를 결정한다.
+원문으로 답할 수 없는 질문이거나 여러 정답이 가능한데 모범답안이 이를 부정하면 uncertain.
+영어 기술용어와 정확한 한국어 설명은 의미가 같으면 인정한다. 단순 철자 일치는 요구하지 않는다.
+원문 근거에 없는 설명, 계산 조건 및 사실을 추측하지 않는다."""
+        data, usage = call_json(client, model, prompt, payload, RESPONSE_FORMAT, max_tokens=1800)
         grade, error = validate_grade(row, data, student_answer)
     verdict = grade["verdict"]
     if row["review_status"] == "draft":
@@ -251,8 +264,7 @@ def evaluate_answer(client, model: str, row: dict, student_answer: str,
 def select_quiz_rows(conn, collection: str, corpus: str, subject: str | None,
                      allow_draft: bool, limit: int) -> list[dict]:
     filters = [
-        "q.collection=%s", "q.corpus_id=%s", "c.eligible_for_auto_quiz",
-        "NOT c.needs_review",
+        "q.collection=%s", "q.corpus_id=%s", "c.private_owner IS NULL", eligible_sql("c"),
         "q.review_status IN ('approved','draft')" if allow_draft else "q.review_status='approved'",
     ]
     args = [collection, corpus]
@@ -357,3 +369,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

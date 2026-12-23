@@ -409,7 +409,7 @@ def embedding_text(chunk: dict) -> str:
 
 
 def vectorize(client, texts: list[str], model: str, batch_size: int, expected_dim: int,
-              *, provider: str, print_progress: bool = True):
+              *, provider: str, print_progress: bool = True, progress=None):
     """Order by response index, validate dimension, normalize for cosine search."""
     import numpy as np
     vectors, timings, token_count = [], [], 0
@@ -440,6 +440,8 @@ def vectorize(client, texts: list[str], model: str, batch_size: int, expected_di
             all_usage = False
         else:
             token_count += int(value)
+        if progress is not None:
+            progress(start+len(batch),len(texts))
         if print_progress:
             print(f"  [{provider}] {model}: {min(start+len(batch),len(texts))}/{len(texts)}", flush=True)
     return np.concatenate(vectors, axis=0), {

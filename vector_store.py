@@ -16,6 +16,8 @@ Database credentials and the Upstage key come from environment variables.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import argparse
 import hashlib
 import json
@@ -100,6 +102,7 @@ ON CONFLICT (collection, corpus_id, chunk_id) DO UPDATE SET
     embedding_model=EXCLUDED.embedding_model,
     embedding=EXCLUDED.embedding, metadata=EXCLUDED.metadata,
     updated_at=now()
+WHERE recallforge.study_chunks.private_owner IS NULL
 """
 
 
@@ -235,6 +238,15 @@ def init_db(conn, *, hnsw: bool = False) -> None:
     register_vector(conn)
     for statement in (CREATE_SCHEMA, CREATE_COLLECTIONS, CREATE_CHUNKS, CREATE_SUBJECT_INDEX):
         conn.execute(statement)
+    conn.execute("ALTER TABLE recallforge.study_chunks ADD COLUMN IF NOT EXISTS private_owner TEXT")
+    conn.execute("ALTER TABLE recallforge.study_chunks ALTER COLUMN embedding DROP NOT NULL")
+    conn.execute("""DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='recallforge.study_chunks'::regclass AND conname='study_chunks_embedding_required') THEN
+        ALTER TABLE recallforge.study_chunks ADD CONSTRAINT study_chunks_embedding_required
+          CHECK (embedding IS NOT NULL OR (metadata->>'source_type' IS NOT DISTINCT FROM 'photo' AND NOT eligible_for_auto_quiz));
+      END IF;
+    END $$""")
+    conn.execute("CREATE INDEX IF NOT EXISTS study_chunks_owner_idx ON recallforge.study_chunks(collection,corpus_id,private_owner)")
     if hnsw:
         conn.execute(CREATE_HNSW_INDEX)
 
@@ -277,7 +289,7 @@ def ingest(conn, collection: str, chunks: list[dict], vectors) -> str:
     with conn.cursor() as cur:
         cur.executemany(UPSERT_CHUNK, chunk_parameters(collection,corpus,chunks,vectors))
     count = conn.execute(
-        "SELECT count(*) AS n FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s",
+        "SELECT count(*) AS n FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL AND metadata->>'source_type' IS DISTINCT FROM 'photo'",
         (collection,corpus),
     ).fetchone()["n"]
     if count != len(chunks):
@@ -292,12 +304,13 @@ def ingest(conn, collection: str, chunks: list[dict], vectors) -> str:
 
 def stats(conn, collection: str) -> dict:
     corpus = active_corpus(conn,collection)
-    subjects = conn.execute("""
+    subjects = conn.execute(f"""
         SELECT subject, count(*) AS chunks,
                count(*) FILTER (WHERE needs_review) AS needs_review,
-               count(*) FILTER (WHERE eligible_for_auto_quiz) AS auto_quiz_candidates
+               count(*) FILTER (WHERE eligible_for_auto_quiz) AS auto_quiz_candidates,
+               count(*) FILTER (WHERE needs_review AND {eligible_sql()}) AS curated_chunks
         FROM recallforge.study_chunks
-        WHERE collection=%s AND corpus_id=%s
+        WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL AND metadata->>'source_type' IS DISTINCT FROM 'photo'
         GROUP BY subject ORDER BY subject
     """, (collection,corpus)).fetchall()
     total = sum(row["chunks"] for row in subjects)
@@ -307,6 +320,7 @@ def stats(conn, collection: str) -> dict:
         "total_chunks":total,
         "needs_review":sum(row["needs_review"] for row in subjects),
         "auto_quiz_candidates":sum(row["auto_quiz_candidates"] for row in subjects),
+        "curated_chunks":sum(row["curated_chunks"] for row in subjects),
         "subjects":subjects,
     }
 
@@ -325,7 +339,8 @@ def embed_query(question: str):
 
 def search_chunks(conn, collection: str, query_vector, *, subject: str | None = None,
                   top_k: int = 5, eligible_only: bool = False,
-                  approximate: bool = False) -> list[dict]:
+                  approximate: bool = False, private_owner: str | None = None,
+                  private_document_id: str | None = None) -> list[dict]:
     """Search only the active corpus. Returns full source text and provenance."""
     import numpy as np
     from pgvector import Vector
@@ -341,17 +356,27 @@ def search_chunks(conn, collection: str, query_vector, *, subject: str | None = 
         # avoids HNSW post-filtering misses; transaction-local planner settings.
         conn.execute("SET LOCAL enable_indexscan=off")
         conn.execute("SET LOCAL enable_bitmapscan=off")
-    conditions = ["collection=%s","corpus_id=%s","embedding_model=%s"]
+    conditions = ["collection=%s","corpus_id=%s","embedding_model=%s","embedding IS NOT NULL"]
     params: list[Any] = [vector,collection,corpus,UPSTAGE_PASSAGE]
+    if private_owner is None:
+        if private_document_id is not None:
+            raise ValueError("개인 자료 검색에는 소유자가 필요합니다.")
+        conditions.append("private_owner IS NULL")
+    else:
+        conditions.append("private_owner=%s")
+        params.append(private_owner)
+        if private_document_id is not None:
+            conditions.append("metadata->>'private_document_id'=%s")
+            params.append(private_document_id)
     if subject:
         conditions.append("subject=%s")
         params.append(subject)
     if eligible_only:
-        conditions.append("eligible_for_auto_quiz=TRUE")
+        conditions.append(eligible_sql())
     params.extend([vector,top_k])
     sql = """
         SELECT chunk_id, source, subject, page, pages, heading, content AS text,
-               needs_review, eligible_for_auto_quiz, metadata,
+               needs_review, eligible_for_auto_quiz, metadata, private_owner,
                1 - (embedding <=> %s) AS similarity
         FROM recallforge.study_chunks
         WHERE """ + " AND ".join(conditions) + """
@@ -458,7 +483,7 @@ def main() -> int:
                             SELECT 1 FROM recallforge.study_chunks c
                             JOIN recallforge.collections co
                               ON co.name=c.collection AND co.active_corpus=c.corpus_id
-                            WHERE c.collection=%s AND c.subject=%s
+                            WHERE c.collection=%s AND c.subject=%s AND c.private_owner IS NULL
                         ) AS ok
                     """,(args.collection,args.subject)).fetchone()
                     if not found["ok"]:
@@ -509,3 +534,4 @@ def main() -> int:
 
 if __name__=="__main__":
     raise SystemExit(main())
+

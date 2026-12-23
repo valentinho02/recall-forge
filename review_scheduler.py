@@ -23,6 +23,8 @@ HTTP/mobile layer must authenticate users and derive the ID server-side.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql
+
 import argparse
 import hashlib
 import json
@@ -130,11 +132,36 @@ CREATE_SCOPE_ASSIGNMENT_INDEX = """
 CREATE INDEX IF NOT EXISTS scope_assignments_user_idx
 ON recallforge.scope_question_assignments(user_id,mode,collection,corpus_id,question_id)
 """
+CREATE_PHOTOS = """
+CREATE TABLE IF NOT EXISTS recallforge.photo_questions (
+    question_id TEXT PRIMARY KEY REFERENCES recallforge.questions(question_id),
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+    collection TEXT NOT NULL, corpus_id TEXT NOT NULL,
+    mime TEXT NOT NULL CHECK(mime IN ('image/jpeg','image/png','image/webp')),
+    original_bytes BYTEA NOT NULL CHECK(octet_length(original_bytes) BETWEEN 1 AND 8388608),
+    sha256 TEXT NOT NULL, has_reference BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)
+"""
+CREATE_DISCARDS = """
+CREATE TABLE IF NOT EXISTS recallforge.question_discards (
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+    question_id TEXT NOT NULL REFERENCES recallforge.questions(question_id),
+    collection TEXT NOT NULL, corpus_id TEXT NOT NULL,
+    question_fingerprint TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(user_id,mode,question_id)
+)
+"""
 CREATE_PERSONAL_MEMBERSHIPS = """
 CREATE OR REPLACE VIEW recallforge.personal_question_memberships AS
 SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.weak_question_assignments
 UNION
 SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.scope_question_assignments
+UNION
+SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.photo_questions
 """
 
 CREATE_CARD_INDEX = """
@@ -306,10 +333,37 @@ def next_schedule(previous: dict | None, card_id: int, rating: str,
     }
 
 
+# Personal acceptance is versioned and never changes a shared/global question.
+CREATE_PERSONAL_DECISIONS = """
+CREATE TABLE IF NOT EXISTS recallforge.personal_question_decisions (
+ user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+ mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+ question_id TEXT NOT NULL REFERENCES recallforge.questions(question_id),
+ question_fingerprint TEXT NOT NULL,
+ collection TEXT NOT NULL, corpus_id TEXT NOT NULL,
+ decision TEXT NOT NULL CHECK(decision IN ('approved','rejected')),
+ decided_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ PRIMARY KEY(user_id,mode,question_id,question_fingerprint)
+)
+"""
+
+# A statistical reset is a cutoff, not deletion or a change to the FSRS card.
+# Keep test/study mode and active corpus separate for each learner.
+CREATE_ACCURACY_RESETS = """
+CREATE TABLE IF NOT EXISTS recallforge.accuracy_resets (
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+    collection TEXT NOT NULL,
+    corpus_id TEXT NOT NULL,
+    reset_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY(user_id,mode,collection,corpus_id)
+)
+"""
+
 def init_review_tables(conn) -> None:
     for statement in (CREATE_USERS, CREATE_CARDS, CREATE_CARD_INDEX, CREATE_EVENTS, CREATE_EVENT_INDEX,
                       ADD_QUESTION_SCOPE, CREATE_WEAK_ASSIGNMENTS, CREATE_WEAK_ASSIGNMENT_INDEX,
-                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PERSONAL_MEMBERSHIPS):
+                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PHOTOS, CREATE_DISCARDS, CREATE_PERSONAL_MEMBERSHIPS, CREATE_PERSONAL_DECISIONS, CREATE_ACCURACY_RESETS):
         conn.execute(statement)
 
 
@@ -330,13 +384,23 @@ def check_status(row: dict, mode: str) -> None:
         raise ValueError("승인된 문제만 학습에 사용합니다. 미승인 문제는 --test로 개발 테스트하세요.")
 
 
-def check_question_access(conn, row: dict, user: str, mode: str) -> None:
-    """Enforce local assignment scope; the eventual API must additionally authenticate."""
-    check_status(row, mode)
-    if row.get("question_scope", "shared") == "shared":
-        return
+def personal_decision(conn, row: dict, user: str, mode: str) -> str | None:
+    result = conn.execute("""
+        SELECT decision FROM recallforge.personal_question_decisions
+        WHERE user_id=%s AND mode=%s AND question_id=%s AND question_fingerprint=%s
+          AND collection=%s AND corpus_id=%s
+    """, (user, mode, row["question_id"], row["fingerprint"],
+          row["collection"], row["corpus_id"])).fetchone()
+    return result["decision"] if result else None
+
+
+def require_personal_membership(conn, row: dict, user: str, mode: str) -> None:
+    if row.get("private_owner") not in (None, user):
+        raise ValueError("이 사용자의 학습 자료가 아닙니다.")
     if row.get("question_scope") != "personal":
-        raise ValueError("알 수 없는 문제 공개 범위입니다.")
+        raise ValueError("개인화 문항만 직접 검수할 수 있습니다.")
+    if mode not in ("study", "test") or row["review_status"] not in ("draft", "approved"):
+        raise ValueError("검수할 수 없는 문제입니다.")
     member = conn.execute("""
         SELECT 1 AS allowed FROM recallforge.personal_question_memberships
         WHERE user_id=%s AND mode=%s AND question_id=%s AND collection=%s AND corpus_id=%s
@@ -345,23 +409,78 @@ def check_question_access(conn, row: dict, user: str, mode: str) -> None:
         raise ValueError("이 사용자/모드에 배정되지 않은 개인화 문제입니다.")
 
 
+def is_discarded(conn, row: dict, user: str, mode: str) -> bool:
+    return bool(conn.execute("""SELECT 1 FROM recallforge.question_discards
+        WHERE user_id=%s AND mode=%s AND question_id=%s AND collection=%s AND corpus_id=%s""",
+        (user,mode,row["question_id"],row["collection"],row["corpus_id"])).fetchone())
+
+
+def reviewable_preflight(row: dict):
+    if row.get("question_type") == "photo":
+        return None if (row.get("private_owner") is None and row.get("question_scope") == "shared"
+            and row.get("generation_model") == "manual-photo"
+            and row.get("metadata", {}).get("source_type") == "photo"
+            and not row.get("eligible_for_auto_quiz")) else "invalid_photo"
+    return preflight(row)
+
+
+def check_question_access(conn, row: dict, user: str, mode: str, *, allow_discarded=False) -> None:
+    if row.get("private_owner") is not None and (row["private_owner"] != user or row.get("question_scope") != "personal"):
+        raise ValueError("이 사용자의 학습 자료가 아닙니다.")
+    if row.get("question_scope", "shared") == "shared":
+        check_status(row, mode)
+        if row.get("question_type") == "photo" and row.get("metadata",{}).get("photo_mode") != mode:
+            raise ValueError("다른 학습 모드의 사진입니다.")
+        if not allow_discarded and is_discarded(conn,row,user,mode):
+            raise ValueError("버린 문제입니다.")
+        return
+    require_personal_membership(conn, row, user, mode)
+    decision = personal_decision(conn, row, user, mode)
+    if decision == "rejected":
+        raise ValueError("내 학습에서 제외한 문제입니다.")
+    if mode == "study" and row["review_status"] == "draft" and decision != "approved":
+        raise ValueError("개인화 문제를 먼저 검수하고 승인하세요.")
+    if not allow_discarded and is_discarded(conn,row,user,mode):
+        raise ValueError("버린 문제입니다.")
+
+
 def read_cards(conn, collection: str, corpus: str, user: str, mode: str,
                subject: str | None = None) -> list[dict]:
-    check = "q.review_status IN ('approved','draft')" if mode == "test" else "q.review_status='approved'"
-    where = ["q.collection=%s", "q.corpus_id=%s", check,
-             "c.eligible_for_auto_quiz", "NOT c.needs_review",
-             """(q.question_scope='shared' OR (q.question_scope='personal' AND EXISTS (
+    if mode not in ("study", "test"):
+        raise ValueError("잘못된 학습 모드입니다.")
+    # A decision is scoped by learner, mode, corpus and exact fingerprint.
+    select = CARD_SELECT.replace("SELECT q.*,", "SELECT q.*, pd.decision AS personal_review_status,", 1)
+    select += """
+LEFT JOIN recallforge.personal_question_decisions pd
+  ON pd.question_id=q.question_id AND pd.question_fingerprint=q.fingerprint
+  AND pd.collection=q.collection AND pd.corpus_id=q.corpus_id
+  AND pd.user_id=%s AND pd.mode=%s
+"""
+    shared_status = "q.review_status IN ('approved','draft')" if mode == "test" else "q.review_status='approved'"
+    personal_status = "q.review_status IN ('approved','draft')" if mode == "test" else """(
+       q.review_status='approved' OR (q.review_status='draft' AND pd.decision='approved'))"""
+    where = ["q.collection=%s", "q.corpus_id=%s",
+             f"""({eligible_sql("c")} OR (q.question_type='photo' AND EXISTS
+                 (SELECT 1 FROM recallforge.photo_questions p WHERE p.question_id=q.question_id AND p.mode=%s)))""",
+             f"""((q.question_scope='shared' AND {shared_status})
+                 OR (q.question_scope='personal' AND {personal_status}
+                 AND pd.decision IS DISTINCT FROM 'rejected' AND EXISTS (
                  SELECT 1 FROM recallforge.personal_question_memberships a
                  WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
                  AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))"""]
-    params = [user, mode, collection, corpus, user, mode]
+    params = [user, mode, user, mode, collection, corpus, mode, user, mode]
+    where.append("(c.private_owner IS NULL OR (c.private_owner=%s AND q.question_scope='personal'))")
+    params.append(user)
+    where.append("""NOT EXISTS (SELECT 1 FROM recallforge.question_discards d
+          WHERE d.user_id=%s AND d.mode=%s AND d.question_id=q.question_id
+          AND d.collection=q.collection AND d.corpus_id=q.corpus_id)""")
+    params.extend([user,mode])
     if subject:
         where.append("q.subject=%s")
         params.append(subject)
-    rows = conn.execute(CARD_SELECT + " WHERE " + " AND ".join(where) +
+    rows = conn.execute(select + " WHERE " + " AND ".join(where) +
                         " ORDER BY q.created_at,q.question_id", params).fetchall()
-    # Identical source guard used by the evaluator. Invalid questions aren't due.
-    return [row for row in rows if preflight(row) is None]
+    return [row for row in rows if reviewable_preflight(row) is None]
 
 
 def due_rows(rows: list[dict], at: datetime, limit: int, new_limit: int) -> list[dict]:
@@ -380,7 +499,10 @@ def public_question(row: dict) -> dict:
         "question_id": row["question_id"], "subject": row["subject"],
         "question_text": row["question_text"], "difficulty": row["difficulty"],
         "question_status": row["review_status"],
+        "personal_review_status": row.get("personal_review_status"),
         "question_scope": row.get("question_scope", "shared"),
+        "question_type": row.get("question_type", "cloze"),
+        "photo_auto_grade": row.get("question_type")=="photo" and row.get("metadata",{}).get("photo_auto_grade") is True,
         "queue_type": "new" if row["learner_due_at"] is None else "review",
         "due_at_kst": local_time(row["learner_due_at"]),
         "last_rating": row["last_rating"],
@@ -453,12 +575,21 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     check_question_access(conn, row, user, mode)
     verdict = evaluation["verdict"]
     rating = choose_rating(verdict, self_rating)
+    manual = row.get("question_type") == "photo" and evaluation.get("grading_method") == "self_assessment"
+    if row.get("question_type") == "photo" and (
+            (row.get("metadata",{}).get("photo_auto_grade") is True and evaluation.get("grading_method")!="photo_ai")
+            or (row.get("metadata",{}).get("photo_auto_grade") is not True and not manual)):
+        raise ValueError("사진 문제의 채점 방식을 확인하세요.")
     if (rating is None or evaluation["question_issue"] != "none"
-            or evaluation["validation_error"] is not None or not evaluation["api_called"]):
+            or evaluation["validation_error"] is not None or (not evaluation["api_called"] and not manual)):
         return {"recorded": False, "verdict": "uncertain", "rating": None,
                 "reason": evaluation["reason"], "feedback": evaluation["feedback"],
                 "next_due_at_kst": None}
-    if mode == "study" and evaluation["eligible_for_review_history"] is not True:
+    # The trusted evaluator marks every global draft ineligible. The personal
+    # decision, already checked above and rechecked at commit, is the only
+    # exception. A learner cannot make a shared draft eligible.
+    personally_reviewed = row.get("question_scope") == "personal" and row["review_status"] == "draft" and mode == "study"
+    if mode == "study" and evaluation["eligible_for_review_history"] is not True and not personally_reviewed:
         raise ValueError("실제 복습 기록으로 사용할 수 없는 채점 결과입니다.")
     if (evaluation["question_id"] != row["question_id"]
             or evaluation["question_fingerprint"] != row["fingerprint"]
@@ -475,12 +606,14 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     existing = get_existing_event(conn, attempt_id, user, mode, row["collection"],
                                   row["question_id"], evaluation["student_answer"])
     if existing:
+        if manual and existing["verdict"] != verdict:
+            raise ValueError("이미 다른 판정으로 처리된 요청입니다.")
         return {**existing, "idempotent_replay": True}
     current = fetch_question(conn, row["collection"], row["corpus_id"], row["question_id"], lock=True)
     check_question_access(conn, current, user, mode)
     if input_hash(current) != input_hash(row):
         raise RuntimeError("채점 중 원본 문제가 변경되었습니다. 복습 기록을 저장하지 않습니다.")
-    if preflight(current) is not None:
+    if reviewable_preflight(current) is not None:
         raise RuntimeError("문제·근거 재검증에 실패했습니다. 복습 기록을 저장하지 않습니다.")
     at = now_utc()
     previous = user_card(conn, user, mode, current, lock=True)
@@ -489,6 +622,8 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     previous_card = previous["fsrs_card"] if previous else None
     scheduled = next_schedule(previous_card, card_id, rating, at, duration_ms)
     counts = count_update(previous, verdict, rating)
+    if personally_reviewed:
+        evaluation = {**evaluation, "approval_basis": "learner_confirmed_current_version"}
     keys = (user, mode, current["question_id"], current["fingerprint"],
             current["collection"], current["corpus_id"])
     conn.execute(UPSERT_CARD, (*keys, Jsonb(scheduled["card"]), FSRS_VERSION,
@@ -510,6 +645,53 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
         "stability": scheduled["card"]["stability"],
         "difficulty": scheduled["card"]["difficulty"],
     }
+
+
+def reset_accuracy(conn, collection: str, corpus: str, user: str, mode: str):
+    """Set only this learner's statistics cutoff, preserving every event/card."""
+    lock_corpus(conn, collection, corpus)
+    if not conn.execute("SELECT user_id FROM recallforge.review_users WHERE user_id=%s FOR UPDATE",
+                        (user,)).fetchone():
+        raise ValueError("사용자 계정이 없습니다.")
+    cutoff = now_utc()
+    conn.execute("""
+        INSERT INTO recallforge.accuracy_resets(user_id,mode,collection,corpus_id,reset_at)
+        VALUES (%s,%s,%s,%s,%s)
+        ON CONFLICT(user_id,mode,collection,corpus_id)
+        DO UPDATE SET reset_at=EXCLUDED.reset_at
+    """, (user,mode,collection,corpus,cutoff))
+    return cutoff
+
+
+def accuracy_rows(conn, collection: str, corpus: str, user: str, mode: str, rows: list[dict]):
+    """Return stat-only copies with post-reset counters for the exact playable
+    question versions. Historical counts and due dates remain unchanged."""
+    reset=conn.execute("""
+        SELECT reset_at FROM recallforge.accuracy_resets
+        WHERE user_id=%s AND mode=%s AND collection=%s AND corpus_id=%s
+    """,(user,mode,collection,corpus)).fetchone()
+    if not reset:
+        return rows,None
+    cutoff=reset["reset_at"]
+    recent=conn.execute("""
+        SELECT question_id,question_fingerprint,
+            COUNT(*) FILTER (WHERE verdict='correct') AS correct_count,
+            COUNT(*) FILTER (WHERE verdict='partial') AS partial_count,
+            COUNT(*) FILTER (WHERE verdict='incorrect') AS incorrect_count,
+            COUNT(*) FILTER (WHERE rating='again') AS again_count,
+            COUNT(*) FILTER (WHERE rating='hard') AS hard_count
+        FROM recallforge.review_events
+        WHERE user_id=%s AND mode=%s AND collection=%s AND corpus_id=%s
+          AND reviewed_at>= %s
+        GROUP BY question_id,question_fingerprint
+    """,(user,mode,collection,corpus,cutoff)).fetchall()
+    fields=("correct_count","partial_count","incorrect_count","again_count","hard_count")
+    by_version={(r["question_id"], r["question_fingerprint"]):r for r in recent}
+    filtered=[]
+    for row in rows:
+        counts=by_version.get((row["question_id"],row["fingerprint"]),{})
+        filtered.append({**row, **{k:counts.get(k,0) for k in fields}})
+    return filtered,cutoff
 
 
 def stats_for(rows: list[dict], at: datetime) -> dict:
@@ -607,7 +789,7 @@ def grade_and_record(client, model: str, row: dict, user: str, mode: str, answer
             raise RuntimeError("활성 자료 버전이 변경되었습니다.")
         check_question_access(conn, row, user, mode)
         check_due(user_card(conn, user, mode, row), now_utc(), early)
-    evaluation = evaluate_answer(client, model, row, answer, allow_draft=(mode == "test"))
+    evaluation = evaluate_answer(client, model, row, answer, allow_draft=(mode == "test" or row.get("question_scope") == "personal"))
     print("판정:", evaluation["verdict"])
     print("모범답안:", evaluation["reference_answer"])
     print("설명:", evaluation["reason"])
@@ -707,8 +889,11 @@ def main() -> int:
                 rows = [row]
             else:
                 rows = read_cards(conn, args.collection, corpus, args.user, mode, args.subject)
+                if args.command == "stats":
+                    rows,cutoff=accuracy_rows(conn,args.collection,corpus,args.user,mode,rows)
         if args.command == "stats":
-            emit({"user": args.user, "mode": mode, **stats_for(rows, now_utc())})
+            emit({"user": args.user, "mode": mode, **stats_for(rows, now_utc()),
+                  "accuracy_reset_at_kst":local_time(cutoff)})
             return 0
         if args.command == "weak":
             emit({"user": args.user, "mode": mode, "weak_questions": weak_questions(rows, args.limit)})
@@ -739,7 +924,7 @@ def main() -> int:
                     answer, duration = args.answer, None
                 else:
                     answer, duration = ask_answer(row)
-                if answer.strip() == ":quit":
+                if re.fullmatch(r":\s*quit", answer.strip(), re.I):
                     break
                 attempt_id = (getattr(args, "attempt_id", None) or uuid4())
                 outcome = grade_and_record(client, model, row, args.user, mode, answer,

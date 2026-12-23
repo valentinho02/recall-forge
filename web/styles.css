@@ -45,3 +45,44 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
 .profile-button{border:0;background:transparent;text-align:left;width:100%;cursor:pointer}.profile-button small{display:block;color:var(--muted);font-size:12px}.top-settings{border:1px solid var(--line);border-radius:8px;background:white;padding:7px 10px;font-size:13px;color:var(--secondary);margin-left:10px}
 .account-card,.study-picker{max-width:790px;margin-bottom:20px}.account-card .action-row{justify-content:flex-start;gap:10px;margin-top:12px}.topic-label{margin-top:18px}.topic-label .help{float:right;font-weight:400}.topic-list{max-height:315px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:7px 12px}.topic-option{display:flex;gap:12px;align-items:center;padding:10px 2px;border-bottom:1px solid var(--line);cursor:pointer}.topic-option:last-child{border:0}.topic-option input{accent-color:var(--ink);width:17px;height:17px;flex-shrink:0}.topic-name{flex:1;min-width:0;word-break:break-word}.topic-count{font-size:12px;color:var(--muted);white-space:nowrap}.study-options{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 @media(max-width:700px){.auth-card{padding:25px}.study-options{grid-template-columns:1fr}.topic-list{max-height:260px}.topic-label .help{float:none;display:block}.top-settings{font-size:12px;margin-left:6px}}
+
+/* Installable mobile layout: leave space for system navigation and safe areas. */
+@media(max-width:760px){
+  .mobile-nav{padding-bottom:env(safe-area-inset-bottom,0px)}
+  .page{padding-bottom:calc(82px + env(safe-area-inset-bottom,0px))}
+  .topic-option{min-height:44px}
+  .field,.answer-input,input{font-size:16px}
+  .weak-item p{overflow-wrap:anywhere}
+}
+.topic-subject{display:block;color:var(--muted);font-size:12px;line-height:1.5}
+.topic-option:has(input:disabled){cursor:default;opacity:.65}
+.availability-notice{background:#f8f5ef;border:1px solid var(--line);border-radius:10px;padding:15px;margin:9px 0 16px;font-size:14px;overflow-wrap:anywhere}
+.availability-notice p{margin:8px 0;line-height:1.6}
+.availability-notice .action-row{justify-content:flex-start;margin-top:10px}
+.subject-count{white-space:normal;text-align:right;line-height:1.35}
+.grade-pending,.grade-error{margin:16px 0 0;padding:14px 15px;border:1px solid var(--line);border-radius:9px;font-size:14px;line-height:1.55}
+.grade-pending{display:flex;align-items:center;gap:12px;background:#f6f4ef}
+.grade-pending p,.grade-error p{margin:5px 0}
+.grade-error{background:#fbf1ef;border-color:#ddbbb6;color:#713128}
+.grade-error button{margin-top:8px}
+.grade-spinner{width:18px;height:18px;flex:0 0 18px;border-radius:50%;border:2px solid #d9d1c9;border-top-color:var(--brand,#96263b);animation:grade-spin .8s linear infinite}
+@keyframes grade-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.grade-spinner{animation:none}}
+.grade-state{font-weight:650}
+.queue-entry.skipped .queue-dot{background:#998a73}
+
+/* Native math uses proper scripts/fractions. Long equations can scroll within
+   their own line on small phones instead of stretching the whole page. */
+.rf-math{display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:middle;white-space:nowrap;padding:.08em 0;line-height:normal;letter-spacing:normal;font-weight:400}
+.rf-math math{font-size:1em;font-family:math,"STIX Two Math","Cambria Math",serif;letter-spacing:normal;font-weight:400}
+.rf-math-block{display:block;margin:.35em 0;text-align:center;max-width:100%}
+.question .rf-math{font-size:1.02em}
+.rf-math-blank{font-weight:700;color:#665d52;text-decoration:underline;text-underline-offset:.15em}
+
+/* Original photo cards, no cropping or re-rendering of the question. */
+.question-photo{display:block;width:auto;max-width:100%;height:auto;max-height:none;margin:12px auto 24px;object-fit:contain;border:1px solid #e1ded7;border-radius:8px;}
+.discard-area{margin-top:24px;padding-top:16px;border-top:1px solid #e8e4dd;}
+.discard-button{color:#8c263e;font-weight:600;}
+.discard-area .help{margin:6px 0 0;}
+.accuracy-reset{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}.accuracy-reset h2{font-size:16px;margin:0}.accuracy-reset .help{margin-top:5px}.reset-accuracy-button{color:var(--red-dark);border-color:#d8bcc2;white-space:nowrap}.reset-accuracy-button:disabled{opacity:.55;cursor:not-allowed}
+.pdf-progress{margin-top:18px;padding:16px;border-radius:10px;background:#f8f5f1;border:1px solid var(--line)}.pdf-progress-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px}.pdf-progress-head strong{overflow-wrap:anywhere}.pdf-progress-head b{font-size:20px;font-variant-numeric:tabular-nums;color:var(--red-dark);white-space:nowrap}.pdf-progress progress{display:block;width:100%;height:10px;margin-top:12px;appearance:none;border:0;border-radius:8px;background:#e5e1da;accent-color:var(--red);overflow:hidden}.pdf-progress progress::-webkit-progress-bar{background:#e5e1da;border-radius:8px}.pdf-progress progress::-webkit-progress-value{background:var(--red);border-radius:8px}.pdf-progress progress::-moz-progress-bar{background:var(--red);border-radius:8px}

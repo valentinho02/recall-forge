@@ -1,9 +1,11 @@
 """RecallForge local web server: FastAPI adapter for existing project modules.
 
-Start only on loopback: python -m uvicorn api:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+Local development (default): python -m uvicorn api:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 No schema migration, question generation or paid API call at import/startup.
 """
 from __future__ import annotations
+
+from source_quality import eligible_sql
 
 import logging
 import hashlib
@@ -16,6 +18,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Literal
 from uuid import UUID
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Depends
 from fastapi.responses import JSONResponse
@@ -30,7 +33,7 @@ from answer_evaluator import MAX_ANSWER_LENGTH, evaluate_answer, preflight
 from review_scheduler import (
     check_due, check_question_access, due_rows, get_existing_event, history,
     now_utc, public_question, read_cards, record_review, stats_for, user_card,
-    weak_questions,
+    weak_questions, accuracy_rows, reset_accuracy, local_time,
 )
 
 from accounts import (
@@ -42,8 +45,29 @@ from accounts import (
 ROOT = Path(__file__).resolve().parent
 load_env()
 log = logging.getLogger("recallforge")
-app = FastAPI(title="RecallForge", version="0.3.0", docs_url="/docs", redoc_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+DEPLOYMENT = os.getenv("RECALLFORGE_ENV", "local")
+if DEPLOYMENT not in {"local", "production"}:
+    raise RuntimeError("RECALLFORGE_ENV must be local or production")
+PRODUCTION = DEPLOYMENT == "production"
+PUBLIC_ORIGIN = os.getenv("RECALLFORGE_PUBLIC_ORIGIN", "").rstrip("/")
+if PRODUCTION:
+    parsed = urlsplit(PUBLIC_ORIGIN)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+        or parsed.path or parsed.query or parsed.fragment or parsed.hostname in {"localhost","127.0.0.1","::1"}):
+        raise RuntimeError("Production requires an exact HTTPS public origin")
+    if not os.getenv("RECALLFORGE_MASTER_KEY"):
+        raise RuntimeError("Production requires RECALLFORGE_MASTER_KEY")
+    from accounts import master_cipher
+    master_cipher()  # Verify key format before accepting traffic.
+    if os.getenv("RECALLFORGE_MODE") != "study":
+        raise RuntimeError("Production requires RECALLFORGE_MODE=study")
+    hosts = [parsed.hostname]
+else:
+    hosts = ["127.0.0.1", "localhost", "[::1]"]
+app = FastAPI(title="RecallForge", version="1.0.0-rc1",
+              docs_url=None if PRODUCTION else "/docs", redoc_url=None,
+              openapi_url=None if PRODUCTION else "/openapi.json")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 # Only one paid review request at a time in this single-process development server.
 grading_lock = Lock()
 
@@ -62,14 +86,22 @@ async def local_only(request: Request, call_next):
     if request.headers.get("sec-fetch-site") == "cross-site":
         return JSONResponse({"detail": "다른 사이트의 요청은 허용하지 않습니다."}, status_code=403)
     origin = request.headers.get("origin")
-    if origin and origin != f"{request.url.scheme}://{request.headers.get('host')}":
+    expected_origin = PUBLIC_ORIGIN if PRODUCTION else f"{request.url.scheme}://{request.headers.get('host')}"
+    if (origin and origin != expected_origin) or (PRODUCTION and request.method not in {"GET","HEAD","OPTIONS"} and origin != expected_origin):
         return JSONResponse({"detail": "허용하지 않는 요청 출처입니다."}, status_code=403)
-    if request.client and request.client.host not in {"127.0.0.1", "::1"}:
+    if not PRODUCTION and request.client and request.client.host not in {"127.0.0.1", "::1"}:
         return JSONResponse({"detail": "로컬 개발용 서버입니다."}, status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = ("default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    if PRODUCTION:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    if request.url.path in {"/", "/index.html", "/app.js", "/math.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
+        response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -119,7 +151,7 @@ def account_status(account: Account) -> dict:
 def login_response(request: Request, account: Account, token: str):
     response = JSONResponse(account_status(account))
     response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
-                        samesite="strict", secure=request.url.scheme == "https", path="/")
+                        samesite="strict", secure=PRODUCTION or request.url.scheme == "https", path="/")
     return response
 
 
@@ -136,6 +168,8 @@ class KeyRequest(BaseModel):
 
 @app.post("/api/auth/register")
 def register(body: AccountRequest, request: Request):
+    if PRODUCTION and os.getenv("RECALLFORGE_ALLOW_REGISTRATION") != "1":
+        raise HTTPException(403, "현재 초대 전용 서비스입니다. 관리자에게 계정을 요청하세요.")
     limit_auth(request, "register")
     with service_errors():
         try:
@@ -170,7 +204,7 @@ def logout(request: Request):
             revoke_session(conn, request.cookies.get(COOKIE))
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict",
-                               secure=request.url.scheme == "https")
+                               secure=PRODUCTION or request.url.scheme == "https")
         return response
 
 
@@ -209,8 +243,17 @@ def service_errors():
         status = getattr(exc, "status_code", None)
         sqlstate = getattr(exc, "sqlstate", None)
         log.warning("Operation failed: %s SQLSTATE=%s HTTP=%s", type(exc).__name__, sqlstate, status)
-        if status in (401, 403, 429):
-            raise HTTPException(503, "Upstage API 키·잔액·요청 한도를 확인하세요.") from None
+        if status in (401, 403):
+            # Provider authentication failure must not masquerade as a login
+            # failure or an incorrect learner answer. Never echo the provider body.
+            raise HTTPException(503, "Upstage가 등록된 API 키를 인증하지 못했습니다. 계정 설정에서 유효한 Upstage API 키를 다시 등록하세요. 해당 요청은 처리되지 않았습니다.",
+                                headers={"X-RecallForge-Error": "upstage_auth"}) from None
+        if status == 429:
+            raise HTTPException(503, "Upstage 요청 한도 또는 잔액을 확인하세요. 잠시 후 다시 시도할 수 있습니다.",
+                                headers={"X-RecallForge-Error": "upstage_quota"}) from None
+        if type(exc).__name__ in ("APITimeoutError", "APIConnectionError"):
+            raise HTTPException(503, "Upstage 응답이 지연되거나 연결되지 않았습니다. 잠시 후 다시 시도하세요.",
+                                headers={"X-RecallForge-Error": "upstage_connection"}) from None
         if sqlstate == "42P01":
             raise HTTPException(503, "DB 테이블이 없습니다. accounts.py init과 rag_question_generator.py init을 실행하세요.") from None
         if isinstance(exc, ImportError):
@@ -240,6 +283,11 @@ class ReviewRequest(BaseModel):
         return SecretStr(answer)
 
 
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+
+
 @app.get("/api/health")
 def health(account: Account = Depends(require_account)):
     with service_errors():
@@ -261,7 +309,10 @@ def dashboard(account: Account = Depends(require_account)):
         with db_connect() as conn:
             corpus = active_corpus(conn, collection)
             rows = read_cards(conn, collection, corpus, user, mode)
-            summary = stats_for(rows, at)
+            stat_rows, cutoff = accuracy_rows(conn, collection, corpus, user, mode, rows)
+            summary = stats_for(stat_rows, at)
+            summary["accuracy_reset_at_kst"] = local_time(cutoff)
+            catalog = subject_catalog(conn, collection, corpus, user, mode, rows, at)
             weak = weak_questions(rows, 100)
             recent = history(conn, collection, corpus, user, mode, 10)
             days = conn.execute("""
@@ -277,8 +328,88 @@ def dashboard(account: Account = Depends(require_account)):
         today = at.astimezone(ZoneInfo("Asia/Seoul")).date()
         activity = [{"day": str(today - timedelta(days=6-i)),
                      "count": counts.get(str(today - timedelta(days=6-i)), 0)} for i in range(7)]
-        return {"user": account.username, "mode": mode, "stats": summary, "weak_questions": weak,
+        return {"user": account.username, "mode": mode, "stats": summary, "subject_catalog": catalog, "weak_questions": weak,
                 "history": recent, "activity": activity}
+
+
+class AccuracyResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    confirmed: Literal[True]
+
+
+@app.post("/api/stats/reset-accuracy")
+def reset_accuracy_api(body: AccuracyResetRequest, account: Account = Depends(require_account)):
+    # Same operation lock as grading, so an in-flight answer cannot be
+    # accidentally counted on the wrong side of the reset.
+    if not grading_lock.acquire(blocking=False):
+        raise HTTPException(409, "다른 분석 또는 채점이 진행 중입니다. 잠시 후 다시 시도하세요.")
+    try:
+        with service_errors():
+            mode, collection = settings()
+            with db_connect() as conn:
+                corpus=active_corpus(conn, collection)
+                cutoff=reset_accuracy(conn,collection,corpus,account.user_id,mode)
+            return {"reset":True, "accuracy_reset_at_kst":local_time(cutoff)}
+    finally:
+        grading_lock.release()
+
+
+def subject_catalog(conn, collection, corpus, user, mode, cards, at):
+    """List the active corpus subjects, including ones with no playable cards.
+
+    Source counts aren't question counts. Only read_cards provides the playable
+    inventory. Never count another learner's personal questions or expose answers.
+    """
+    source_rows = conn.execute(f"""
+        SELECT subject, count(*) AS chunks,
+               count(*) FILTER (WHERE {eligible_sql()}) AS eligible_chunks,
+               count(*) FILTER (WHERE needs_review) AS review_chunks
+        FROM recallforge.study_chunks
+        WHERE collection=%s AND corpus_id=%s AND (private_owner IS NULL OR private_owner=%s)
+          AND metadata->>'source_type' IS DISTINCT FROM 'photo'
+        GROUP BY subject ORDER BY subject
+    """, (collection, corpus, user)).fetchall()
+    inventory = conn.execute("""
+        SELECT q.subject, count(*) AS generated,
+               count(*) FILTER (WHERE q.question_scope='shared' AND q.review_status='draft') AS shared_drafts,
+               count(*) FILTER (WHERE q.question_scope='personal' AND q.review_status='draft'
+                    AND pd.decision IS DISTINCT FROM 'approved') AS personal_drafts
+        FROM recallforge.questions q
+        JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
+        LEFT JOIN recallforge.personal_question_decisions pd
+          ON pd.question_id=q.question_id AND pd.question_fingerprint=q.fingerprint
+          AND pd.collection=q.collection AND pd.corpus_id=q.corpus_id
+          AND pd.user_id=%s AND pd.mode=%s
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.review_status IN ('draft','approved')
+          AND (q.question_scope='shared' OR (q.question_scope='personal'
+            AND pd.decision IS DISTINCT FROM 'rejected'
+            AND EXISTS (SELECT 1 FROM recallforge.personal_question_memberships a
+              WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
+              AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))
+          AND (c.private_owner IS NULL OR (c.private_owner=%s AND q.question_scope='personal'))
+          AND (q.question_type<>'photo' OR c.metadata->>'photo_mode'=%s)
+          AND NOT EXISTS (SELECT 1 FROM recallforge.question_discards x
+             WHERE x.user_id=%s AND x.mode=%s AND x.question_id=q.question_id
+             AND x.collection=q.collection AND x.corpus_id=q.corpus_id)
+        GROUP BY q.subject
+    """, (user, mode, collection, corpus, user, mode, user,mode,user,mode)).fetchall()
+    sources = {r["subject"]: r for r in source_rows}
+    generated = {r["subject"]: r for r in inventory}
+    available = defaultdict(lambda: {"total": 0, "due": 0, "new": 0, "future": 0})
+    for row in cards:
+        group = available[row["subject"]]
+        group["total"] += 1
+        due = row["learner_due_at"]
+        group["new" if due is None else "due" if due <= at else "future"] += 1
+    result = []
+    for subject in sorted(set(sources) | set(generated) | set(available)):
+        source = sources.get(subject, {})
+        created = generated.get(subject, {})
+        result.append({"subject": subject, "chunks": source.get("chunks", 0),
+            "eligible_chunks": source.get("eligible_chunks", 0), "review_chunks": source.get("review_chunks", 0),
+            "generated": created.get("generated", 0), "shared_drafts": created.get("shared_drafts", 0),
+            "personal_drafts": created.get("personal_drafts", 0), **available[subject]})
+    return result
 
 
 def topic_name(row: dict) -> str:
@@ -298,6 +429,7 @@ def topics(account: Account = Depends(require_account)):
         with db_connect() as conn:
             corpus = active_corpus(conn, collection)
             rows = read_cards(conn, collection, corpus, account.user_id, mode)
+            catalog = subject_catalog(conn, collection, corpus, account.user_id, mode, rows, now)
         groups = {}
         for row in rows:
             tid = topic_id(row)
@@ -306,7 +438,7 @@ def topics(account: Account = Depends(require_account)):
             item["total"] += 1
             due = row["learner_due_at"]
             item["new" if due is None else "due" if due <= now else "future"] += 1
-        return {"topics": sorted(groups.values(), key=lambda t: (t["subject"], t["name"]))}
+        return {"topics": sorted(groups.values(), key=lambda t: (t["subject"], t["name"])), "subjects": catalog}
 
 
 @app.get("/api/queue")
@@ -373,6 +505,8 @@ def submit_review(body: ReviewRequest, account: Account = Depends(require_accoun
                 corpus = active_corpus(conn, collection)
                 row = fetch_question(conn, collection, corpus, body.question_id)
                 check_question_access(conn, row, user, mode)
+                if row.get("question_type") == "photo":
+                    raise HTTPException(409, "사진 문제는 자기 채점을 사용하세요.")
                 if input_hash(row) != body.question_version:
                     raise HTTPException(409, "문제가 변경되었습니다. 복습 목록을 다시 불러오세요.")
                 if preflight(row) is not None:
@@ -382,11 +516,12 @@ def submit_review(body: ReviewRequest, account: Account = Depends(require_accoun
                     check_due(previous, now_utc(), False)
                 key = read_api_key(conn, account)
                 if not key:
-                    raise HTTPException(409, "설정에서 본인의 Upstage API 키를 등록하세요.")
+                    raise HTTPException(409, "설정에서 본인의 Upstage API 키를 등록하세요.",
+                                        headers={"X-RecallForge-Error": "upstage_auth"})
             # External API call outside the DB transaction; every answer is semantically graded.
             model = model_from_env(None, "UPSTAGE_EVALUATOR_MODEL")
             with user_upstage_client(key) as client:
-                evaluation = evaluate_answer(client, model, row, answer, allow_draft=(mode == "test"))
+                evaluation = evaluate_answer(client, model, row, answer, allow_draft=(mode == "test" or row.get("question_scope") == "personal"))
             if body.practice:
                 result = {"practice": True, "recorded": False, "verdict": evaluation["verdict"],
                           "question_id": body.question_id, "reason": evaluation["reason"],
@@ -416,6 +551,18 @@ app.include_router(make_router(require_account=require_account, settings=lambda:
     db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
     read_api_key=lambda c, a: read_api_key(c, a), user_upstage_client=lambda k: user_upstage_client(k),
     service_errors=service_errors, paid_lock=grading_lock))
+
+from personal_web import make_router as make_personal_router
+app.include_router(make_personal_router(require_account=require_account, settings=lambda: settings(),
+    db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
+    read_api_key=lambda c, a: read_api_key(c, a), user_upstage_client=lambda k: user_upstage_client(k),
+    service_errors=service_errors, paid_lock=grading_lock))
+
+from photo_web import make_router as make_photo_router
+app.include_router(make_photo_router(require_account=require_account, settings=lambda: settings(),
+    db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
+    service_errors=service_errors, paid_lock=grading_lock,
+    read_api_key=lambda c,a: read_api_key(c,a), user_upstage_client=lambda k: user_upstage_client(k)))
 
 # Register the frontend last so /api and /docs match first.
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

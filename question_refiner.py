@@ -15,6 +15,8 @@ Requires question_generator.py, vector_store.py and the same project .env.
 """
 from __future__ import annotations
 
+from source_quality import eligible_sql, SUBJECT_RULES
+
 import argparse
 import json
 import os
@@ -28,7 +30,7 @@ from question_generator import (
     valid_candidate,
 )
 
-PROMPT_VERSION = "cloze-refiner-v1"
+PROMPT_VERSION = "cloze-refiner-v2"
 SCORE_WEIGHTS = {
     "source_fidelity": 30,
     "answer_clarity": 25,
@@ -48,7 +50,7 @@ SNAPSHOT_FIELDS = (
 )
 SELECT_QUESTION = """
 SELECT q.*, c.source, c.page, c.pages, c.heading, c.content, c.metadata,
-       c.needs_review, c.eligible_for_auto_quiz
+       c.needs_review, c.eligible_for_auto_quiz, c.private_owner
 FROM recallforge.questions q
 JOIN recallforge.study_chunks c ON
     c.collection=q.collection AND c.corpus_id=q.corpus_id AND c.chunk_id=q.chunk_id
@@ -79,7 +81,7 @@ CREATE INDEX IF NOT EXISTS refinements_collection_idx
 ON recallforge.question_refinements(collection,corpus_id,status,revision_id)
 """
 
-SYSTEM_PROMPT = """너는 변리사 시험 학습용 빈칸 카드의 엄격한 품질 평가자(Judge)이자 편집자다.
+SYSTEM_PROMPT = """너는 다양한 과목의 시험 학습용 빈칸 카드의 엄격한 품질 평가자(Judge)이자 편집자다.
 목표는 단순히 높은 점수를 주거나 문장을 예쁘게 바꾸는 것이 아니라, 기존 문항과 동일한
 핵심 개념을 정확하고 반복 학습하기 쉽게 개선하는 것이다.
 
@@ -214,13 +216,21 @@ def input_hash(row: dict) -> str:
 
 
 def source_payload(row: dict) -> dict:
-    """Supply only the validated source ranges, never the raw excluded O/X stems."""
+    """Supply validated ranges. Discard obsolete, ungrounded extra explanation."""
+    ranges = candidate_ranges(row)
+    original = {k: row[k] for k in ("question_text","answer","concept","difficulty",
+                                    "evidence","explanation","evidence_pages")}
+    parts = row["explanation"].split("\n\n추가 근거: ")
+    if any(not any(compact(part) in compact(r.text) for r in ranges)
+           for part in parts if part.strip()):
+        original["explanation"] = row["evidence"] if any(
+            compact(row["evidence"]) in compact(r.text) for r in ranges) else ""
     return {
         "subject": row["subject"], "source": row["source"], "pages": row["pages"],
-        "source_ranges": [r.text for r in candidate_ranges(row)],
-        "original_question": {k: row[k] for k in
-                              ("question_text", "answer", "concept", "difficulty",
-                               "evidence", "explanation", "evidence_pages")},
+        "subject_rule": SUBJECT_RULES.get(row["subject"], ""),
+        "curated_span_rule": "검수된 구절은 전체를 evidence로 사용한다." if row["needs_review"] else "",
+        "source_ranges": [r.text for r in ranges],
+        "original_question": original,
     }
 
 
@@ -335,8 +345,8 @@ def lock_corpus(conn, collection: str, corpus: str) -> None:
 def select_drafts(conn, collection: str, corpus: str, model: str,
                   subject: str | None, question_id: str | None, limit: int) -> list[dict]:
     clauses = [
-        "q.collection=%s", "q.corpus_id=%s", "q.review_status='draft'",
-        "c.eligible_for_auto_quiz", "NOT c.needs_review",
+        "q.collection=%s", "q.corpus_id=%s", "q.review_status='draft'", "c.private_owner IS NULL",
+        eligible_sql("c"),
         """NOT EXISTS (SELECT 1 FROM recallforge.question_refinements r
            WHERE r.question_id=q.question_id AND r.model=%s AND r.prompt_version=%s)""",
     ]
@@ -551,3 +561,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

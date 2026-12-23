@@ -6,7 +6,12 @@
 <meta name="theme-color" content="#f7f6f2">
 <meta name="description" content="RecallForge — 개인 맞춤 빈칸 복습">
 <title>RecallForge · 학습 대시보드</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
 <link rel="stylesheet" href="styles.css">
+<script defer src="math.js"></script>
 <script defer src="app.js"></script>
 </head>
 <body>
@@ -17,6 +22,7 @@
     <nav class="nav">
       <button data-nav="home" class="nav-item active"><span class="nav-icon">▦</span>홈</button>
       <button data-nav="study" class="nav-item"><span class="nav-icon">▤</span>오늘의 복습<span class="nav-count" id="navDue">0</span></button>
+      <button data-nav="personal" class="nav-item"><span class="nav-icon">▣</span>내 문제 검수</button>
       <button data-nav="weak" class="nav-item"><span class="nav-icon target-icon">◎</span>취약 개념</button>
       <button data-nav="stats" class="nav-item"><span class="nav-icon">▥</span>학습 통계</button>
     </nav>

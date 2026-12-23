@@ -250,6 +250,10 @@ def main():
     a = sub.add_parser("adopt")
     a.add_argument("--legacy-user", required=True)
     a.add_argument("--username", required=True)
+    c = sub.add_parser("create", help="관리자 전용 새 계정 생성")
+    c.add_argument("--username", required=True)
+    r = sub.add_parser("reset-password", help="관리자 전용 비밀번호 재설정 및 세션 무효화")
+    r.add_argument("--username", required=True)
     args = p.parse_args()
     try:
         if args.command == "init":
@@ -267,8 +271,20 @@ def main():
             if password != getpass.getpass("비밀번호 확인: "):
                 raise ValueError("비밀번호가 일치하지 않습니다.")
             with db_connect() as conn:
-                account = create_account(conn, args.username, password, legacy_user=args.legacy_user)
-            print(f"기존 학습 기록 연결 완료: {account.username}")
+                if args.command == "reset-password":
+                    username = normalize_username(args.username)
+                    target = conn.execute("SELECT user_id FROM recallforge.web_accounts WHERE username=%s FOR UPDATE",
+                                          (username,)).fetchone()
+                    if not target:
+                        raise ValueError("계정을 찾을 수 없습니다.")
+                    conn.execute("UPDATE recallforge.web_accounts SET password_hash=%s WHERE username=%s",
+                                 (hash_password(password),username))
+                    conn.execute("DELETE FROM recallforge.web_sessions WHERE user_id=%s",(target["user_id"],))
+                    print("비밀번호 변경 및 기존 세션 무효화 완료")
+                else:
+                    account = create_account(conn, args.username, password,
+                                             legacy_user=getattr(args,"legacy_user",None))
+                    print(f"계정 준비 완료: {account.username}")
     except ValueError as exc:
         p.exit(1, f"{exc}\n")
     except Exception:

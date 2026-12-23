@@ -1,0 +1,53 @@
+"""Deterministic source and stand-alone question validation for new PDF cards."""
+from __future__ import annotations
+import re
+from question_generator import (CandidateError, candidate_ranges, compact, display_text,
+    find_evidence, formula_text_safe, evidence_page_numbers, hash_text, UNSAFE_FRAGMENT)
+VERSION = "private-pdf-concept-v2"
+FIELDS = ("question", "answer", "concept", "difficulty", "evidence", "explanation")
+# Korean prompts are required; English technical expressions may be retained.
+REQUEST = re.compile(r"(?:무엇|어떤|어떻게|왜|이유|차이|설명|비교|판단|구하|계산|작성|제시|나타내|말하|정리|서술|고르|선택|인가|있는가|하는가)")
+DANGLING = re.compile(r"(?:위의|아래의|다음 그림|위 그림|다음 표|위 표|앞서 언급|해당 슬라이드|위 규정|다음 코드|위 코드)")
+TRIVIAL = re.compile(r"(?:풀네임|약어의 전체|약자(?:는|의)|무슨 약자|약어를 풀|full\s*name|stands for)",re.I)
+
+def make_concept_card(chunk,item,collection,corpus,model):
+    if not isinstance(item,dict) or set(item)!=set(FIELDS) or not all(isinstance(v,str) for v in item.values()):
+        raise CandidateError("invalid_concept_schema")
+    q,a,concept,difficulty,quote,explanation = [display_text(item[k]) for k in FIELDS]
+    if not (24<=len(compact(q))<=700 and 1<=len(compact(a))<=400 and 2<=len(concept)<=100
+            and 20<=len(compact(quote))<=900 and 12<=len(compact(explanation))<=900):
+        raise CandidateError("insufficient_question_context")
+    if (not REQUEST.search(q) or DANGLING.search(q) or TRIVIAL.search(q)
+            or "____" in q or UNSAFE_FRAGMENT.search(q) or UNSAFE_FRAGMENT.search(quote)
+            or any(not formula_text_safe(t) for t in (q,a,quote,explanation))):
+        raise CandidateError("ambiguous_or_unsafe_question")
+    if difficulty not in {"easy","medium","hard"}:
+        raise CandidateError("invalid_difficulty")
+    # Avoid giving away meaningful multi-character reference answers in the question.
+    if len(compact(a))>=5 and compact(a).casefold() in compact(q).casefold():
+        raise CandidateError("answer_leak")
+    r,x,y=find_evidence(candidate_ranges(chunk),quote)
+    start,end=r.offset+x,r.offset+y
+    actual=chunk["content"][start:end]
+    fingerprint=hash_text(VERSION,chunk["private_owner"],chunk["metadata"]["private_document_id"],
+                          chunk["subject"],compact(q),compact(a))
+    return {"question_id":"q_"+hash_text(collection,corpus,fingerprint)[:24],
+        "collection":collection,"corpus_id":corpus,"chunk_id":chunk["chunk_id"],
+        "subject":chunk["subject"],"question_text":q,"answer":a,"concept":concept,
+        "difficulty":difficulty,"explanation":explanation,"evidence":actual,
+        "evidence_start":start,"evidence_end":end,"evidence_pages":evidence_page_numbers(chunk,start,end),
+        "fingerprint":fingerprint,"generation_model":model,"prompt_version":VERSION,
+        "question_scope":"personal","question_type":"short_answer","review_status":"draft"}
+
+def concept_preflight(row):
+    if row.get("prompt_version") != VERSION or not row.get("metadata",{}).get("private_document_id") or not row.get("private_owner"):
+        return "invalid_concept_origin"
+    item={**{k:row[k] for k in ("answer","concept","difficulty","evidence","explanation")},
+          "question":row["question_text"]}
+    try:
+        card=make_concept_card(row,item,row["collection"],row["corpus_id"],row["generation_model"])
+    except (CandidateError,KeyError,TypeError) as exc:
+        return str(exc)
+    if any(card[k]!=row[k] for k in ("evidence","evidence_start","evidence_end","evidence_pages","fingerprint")):
+        return "stored_concept_mismatch"
+    return None

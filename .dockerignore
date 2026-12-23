@@ -1,0 +1,8 @@
+**
+!requirements.txt
+!*.py
+!web/
+!web/**
+!Dockerfile
+!quality_pack_v1.json
+!quality_pack_v2.json
