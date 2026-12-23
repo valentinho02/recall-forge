@@ -56,7 +56,8 @@ class ScopeWeb(unittest.TestCase):
 
     def test_direct_pdf_any_subject_uses_owner_key_and_requires_consent(self):
         args={"pages":"1","subject":"운영체제","count":"3","filename":"systems.pdf"}
-        with patch.object(scope_web,"run_direct_pdf",return_value={"created":1,"subject":"운영체제"}) as direct:
+        with patch.object(scope_web,"run_direct_pdf",return_value={"created":1,"subject":"운영체제"}) as direct, \
+             patch.object(scope_web,"read_full_pdf",return_value=(None,{"parsed_pages":1})):
             def request(confirmed):
                 return self.client.post("/api/scope/direct",params={**args,"confirmed":confirmed},
                     content=fixture_pdf(),headers={"Content-Type":"application/pdf"})
@@ -68,6 +69,24 @@ class ScopeWeb(unittest.TestCase):
             self.assertEqual(direct.call_args.kwargs["owner"],self.who.user_id)
             self.assertEqual(direct.call_args.kwargs["subject"],"운영체제")
             self.assertEqual(direct.call_args.kwargs["count"],3)
+
+    def test_background_status_is_owner_only(self):
+        import time
+        result={"created":1,"subject":"운영체제"}
+        with patch.object(scope_web,"run_direct_pdf",return_value=result), \
+             patch.object(scope_web,"read_full_pdf",return_value=(None,{"parsed_pages":23})):
+            response=self.client.post("/api/scope/direct?confirmed=true&background=true",
+                content=fixture_pdf(),headers={"Content-Type":"application/pdf"})
+            self.assertEqual(response.status_code,200,response.text)
+            job=response.json()["job_id"]
+            for _ in range(100):
+                state=self.client.get("/api/scope/jobs/"+job).json()
+                if state["state"]!="running": break
+                time.sleep(.01)
+            self.assertEqual(state["state"],"ready")
+            self.assertEqual(state["result"]["parsed_pages"],23)
+            self.who=Account("other","other_user",True)
+            self.assertEqual(self.client.get("/api/scope/jobs/"+job).status_code,404)
 
     def test_requires_explicit_consent(self):
         self.assertEqual(self.analyze(False).status_code,400)

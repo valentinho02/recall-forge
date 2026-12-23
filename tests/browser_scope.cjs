@@ -18,7 +18,7 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
   try{
     browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
     page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
-    let generated=false, analyzed=false, queue=false, approved=false, direct=false, photo=false, discarded=false, photoGraded=false, errors=[];
+    let generated=false, analyzed=false, queue=false, approved=false, direct=false, jobPoll=0, photo=false, discarded=false, photoGraded=false, errors=[];
     page.on("pageerror",e=>{errors.push(e.message);console.error("pageerror",e.message)});
     page.on("dialog",d=>d.accept());
     await page.route("**/api/**",async route=>{
@@ -37,10 +37,15 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
           assert.equal(request.headers()["content-type"],"application/pdf");
           assert.equal(u.searchParams.get("subject"),"운영체제");
           assert.equal(u.searchParams.get("count"),"3");
-          direct=true;data={subject:"운영체제",filename:"systems.pdf",requested:3,created:1,warnings:[],chat_calls:2,embedding_calls:1};break;
+          assert.equal(u.searchParams.get("background"),"true");
+          data={job_id:"fixture-job",state:"running"};break;
+        case "/api/scope/jobs/fixture-job":
+          if(++jobPoll===1){data={state:"running",stage:"reading",done:10,total:23};break}
+          direct=true;data={state:"ready",result:{subject:"운영체제",filename:"systems.pdf",requested:3,created:1,
+            warnings:[],chat_calls:2,embedding_calls:1,parsed_pages:23,readable_pages:23}};break;
         case "/api/scope/analyze":
           assert.equal(request.headers()["content-type"],"application/pdf");
-          assert.equal(u.searchParams.get("pages"),"15-16");
+          assert.equal(u.searchParams.get("pages"),"");
           analyzed=true;
           data={scope_id:"a".repeat(32),status:"partial",warnings:["일부 범위 제외"],selected_pages:[15,16],
                 api_calls:1,max_topics:5,topics:[{topic_id:T,subject:"민법",topic:"소멸시효",pages:[15]}]};break;
@@ -83,10 +88,9 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     // unlike a human user, and a pending render would discard the selected file.
     await page.waitForFunction(()=>{const el=document.getElementById("studyPdf");return el&&!el.disabled});
     await page.locator("#studyPdf").setInputFiles({name:"study.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
-    await page.locator("#scopePages").fill("15-16");
     await page.locator("#pdfConsent").check();
     assert.equal(await page.locator("#studyPdf").evaluate(el=>el.files.length),1);
-    assert.equal(await page.locator("#scopePages").inputValue(),"15-16");
+    assert.equal(await page.locator("#scopePages").count(),0);
     const analyzedResponse=page.waitForResponse(r=>r.url().includes("/api/scope/analyze"),{timeout:10000});
     await page.getByRole("button",{name:"범위 분석",exact:true}).click();
     const ar=await analyzedResponse;assert.equal(ar.status(),200);

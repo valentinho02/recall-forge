@@ -54,7 +54,7 @@ def make_router(*, require_account, settings, db_connect, active_corpus, read_ap
                   AND d.collection=q.collection AND d.corpus_id=q.corpus_id
                   AND d.user_id=%s AND d.mode=%s
                 WHERE q.collection=%s AND q.corpus_id=%s
-                  AND q.question_scope='personal' AND q.question_type='cloze' AND q.review_status IN ('draft','approved')
+                  AND q.question_scope='personal' AND q.question_type IN ('cloze','short_answer') AND q.review_status IN ('draft','approved')
                   AND EXISTS(SELECT 1 FROM recallforge.personal_question_memberships m
                      WHERE m.user_id=%s AND m.mode=%s AND m.question_id=q.question_id
                        AND m.collection=q.collection AND m.corpus_id=q.corpus_id)

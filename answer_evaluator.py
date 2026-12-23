@@ -152,6 +152,9 @@ def valid_grade_shape(data: dict) -> bool:
 
 def preflight(row: dict) -> str | None:
     """Refuse to grade an ungrounded or disallowed question, not the student."""
+    if row.get("question_type") == "short_answer":
+        from concept_quality import concept_preflight
+        return concept_preflight(row)
     ranges = candidate_ranges(row)
     if not ranges:
         return "source_not_eligible"
@@ -229,7 +232,15 @@ def evaluate_answer(client, model: str, row: dict, student_answer: str,
         payload["student_answer"] = student_answer
         # Every substantive answer, even exact match, passes through this API.
         called = True
-        data, usage = call_json(client, model, SYSTEM_PROMPT, payload, RESPONSE_FORMAT, max_tokens=1800)
+        prompt = SYSTEM_PROMPT
+        if row.get("question_type") == "short_answer":
+            prompt += """
+[서술형/단답형 문제] 이 문제에는 빈칸이 없다. 위의 빈칸 관련 규칙 대신
+질문 자체에서 명시한 대상, 조건, 요청한 답의 범위를 기준으로 필수 요소를 결정한다.
+원문으로 답할 수 없는 질문이거나 여러 정답이 가능한데 모범답안이 이를 부정하면 uncertain.
+영어 기술용어와 정확한 한국어 설명은 의미가 같으면 인정한다. 단순 철자 일치는 요구하지 않는다.
+원문 근거에 없는 설명, 계산 조건 및 사실을 추측하지 않는다."""
+        data, usage = call_json(client, model, prompt, payload, RESPONSE_FORMAT, max_tokens=1800)
         grade, error = validate_grade(row, data, student_answer)
     verdict = grade["verdict"]
     if row["review_status"] == "draft":

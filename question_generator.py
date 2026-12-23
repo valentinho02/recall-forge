@@ -502,9 +502,10 @@ def init_questions(conn) -> None:
     for statement in (CREATE_QUESTIONS,CREATE_QUESTION_INDEX,CREATE_ATTEMPTS):
         conn.execute(statement)
     conn.execute("""DO $$ BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='recallforge.questions'::regclass AND conname='questions_kind_check') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='recallforge.questions'::regclass AND conname='questions_kind_v2_check') THEN
             ALTER TABLE recallforge.questions DROP CONSTRAINT IF EXISTS questions_question_type_check;
-            ALTER TABLE recallforge.questions ADD CONSTRAINT questions_kind_check CHECK (question_type IN ('cloze','photo'));
+            ALTER TABLE recallforge.questions DROP CONSTRAINT IF EXISTS questions_kind_check;
+            ALTER TABLE recallforge.questions ADD CONSTRAINT questions_kind_v2_check CHECK (question_type IN ('cloze','photo','short_answer'));
         END IF;
     END $$""")
 

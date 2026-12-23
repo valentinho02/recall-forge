@@ -322,7 +322,7 @@ def visible_questions(conn,collection,corpus,user,mode,subject):
             q.fingerprint,q.question_scope,q.review_status
         FROM recallforge.questions q
         JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
-        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND q.question_type='cloze' AND (c.private_owner IS NULL OR c.private_owner=%s)
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND q.question_type IN ('cloze','short_answer') AND (c.private_owner IS NULL OR c.private_owner=%s)
           AND (q.question_scope='shared' OR EXISTS (
               SELECT 1 FROM recallforge.personal_question_memberships a
               WHERE a.question_id=q.question_id AND a.collection=q.collection AND

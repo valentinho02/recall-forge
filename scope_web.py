@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
@@ -22,10 +22,11 @@ from query_rewriter import build_retrieval_plan
 from rag_question_generator import select_topics, run_generation, list_assignments
 from question_refiner import model_from_env
 from personal_pdf import run_direct_pdf, MAX_QUESTIONS, PDFInputError
+from pdf_reader_quality import read_full_pdf
 
 MAX_BYTES = 20 * 1024 * 1024
-MAX_PAGES = 10
-MAX_BATCHES = 4
+MAX_PAGES = 150
+MAX_BATCHES = 30
 MAX_TOPICS = 5
 TTL = 30 * 60
 MAX_CACHED = 32
@@ -81,6 +82,22 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                 read_api_key, user_upstage_client, service_errors, paid_lock):
     router = APIRouter()
     cache = ScopeCache()
+    jobs = {}
+    jobs_lock = Lock()
+
+    def update_job(job_id, **fields):
+        with jobs_lock:
+            jobs[job_id].update(fields)
+
+    @router.get("/api/scope/jobs/{job_id}")
+    def status(job_id: str, account: Account = Depends(require_account)):
+        with jobs_lock:
+            job=jobs.get(job_id)
+            if not job or job["owner"]!=account.user_id or (
+                    job["state"] in ("ready","error") and job["expires"]<monotonic()):
+                raise HTTPException(404,"처리 결과를 찾을 수 없습니다. 내 PDF 문제를 확인하세요.")
+            return {k:v for k,v in job.items() if k not in ("owner","expires")}
+
 
     def config():
         mode, collection = settings()
@@ -127,22 +144,24 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                 "topics": [{k: t[k] for k in ("topic_id", "subject", "topic", "keywords", "pages")}
                            for t in scope["topics"]]}
 
-    def direct_file(path, pages, account, collection, mode, filename, subject, count):
+    def direct_file(path, pages, account, collection, mode, filename, subject, count,
+                    progress=lambda *_: None):
         with service_errors():
             corpus, key = context(account, collection)
             try:
-                document = extract_pdf(path, page_spec=pages or None, max_pages=MAX_PAGES)
+                document, parsing = read_full_pdf(path,key,page_spec=pages,progress=progress)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
             with user_upstage_client(key) as client:
                 try:
-                    return run_direct_pdf(client, document, db_connect=db_connect,
+                    report = run_direct_pdf(client, document, db_connect=db_connect,
                         owner=account.user_id, mode=mode, collection=collection, corpus=corpus,
-                        filename=filename, subject=subject, count=count)
+                        filename=filename, subject=subject, count=count,progress=progress)
+                    return {**report,**parsing}
                 except PDFInputError as exc:
                     raise HTTPException(422, str(exc)) from None
 
-    async def upload(request, account, confirmed, runner, *args):
+    async def upload(request, account, confirmed, runner, *args, background=False):
         if not confirmed:
             raise HTTPException(400, "PDF 전송 및 API 비용에 동의해야 합니다.")
         if not account.key_saved:
@@ -156,21 +175,59 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                     raise ValueError()
             except ValueError:
                 raise HTTPException(413, "PDF는 최대 20MB까지 첨부할 수 있습니다.") from None
-        # Hold the single-process paid lock during upload, parsing and API work.
-        # Do not trust the browser's filename or Content-Length.
-        with paid():
-            with TemporaryDirectory(prefix="recallforge_scope_") as temp:
-                destination = Path(temp) / "upload.pdf"
-                total = 0
-                with destination.open("wb") as handle:
-                    async for chunk in request.stream():
-                        total += len(chunk)
-                        if total > MAX_BYTES:
-                            raise HTTPException(413, "PDF는 최대 20MB까지 첨부할 수 있습니다.")
-                        handle.write(chunk)
-                if not total:
-                    raise HTTPException(422, "빈 PDF입니다.")
-                return await run_in_threadpool(runner, destination, *args)
+        # Transfer the temporary directory and paid lock to a background job.
+        # The original PDF is removed on success or failure.
+        if not paid_lock.acquire(blocking=False):
+            raise HTTPException(409,"다른 분석 또는 채점이 진행 중입니다. 잠시 후 시도하세요.")
+        temp = None
+        handed_off = False
+        try:
+            temp=TemporaryDirectory(prefix="recallforge_scope_")
+            destination=Path(temp.name)/"upload.pdf"
+            total=0
+            with destination.open("wb") as handle:
+                async for chunk in request.stream():
+                    total+=len(chunk)
+                    if total>MAX_BYTES:
+                        raise HTTPException(413,"PDF는 최대 20MB까지 첨부할 수 있습니다.")
+                    handle.write(chunk)
+            if not total:
+                raise HTTPException(422,"빈 PDF입니다.")
+            if not background:
+                return await run_in_threadpool(runner,destination,*args)
+            job_id=uuid4().hex
+            with jobs_lock:
+                for jid,j in list(jobs.items()):
+                    if j["state"] in ("ready","error") and j["expires"]<monotonic():
+                        del jobs[jid]
+                while len(jobs)>=MAX_CACHED:
+                    del jobs[min(jobs,key=lambda k:jobs[k]["expires"])]
+                jobs[job_id]={"owner":account.user_id,"state":"running","stage":"reading",
+                    "done":0,"total":0,"expires":monotonic()+TTL}
+            def progress(stage,done,total):
+                update_job(job_id,stage=stage,done=done,total=total)
+            def process():
+                try:
+                    result=runner(destination,*args,progress=progress)
+                    update_job(job_id,state="ready",result=result,expires=monotonic()+TTL)
+                except HTTPException as exc:
+                    update_job(job_id,state="error",message=str(exc.detail),expires=monotonic()+TTL)
+                except Exception:
+                    update_job(job_id,state="error",message="PDF 처리에 실패했습니다. 다시 시도하세요.",expires=monotonic()+TTL)
+                finally:
+                    try:
+                        temp.cleanup()
+                    finally:
+                        paid_lock.release()
+            Thread(target=process,daemon=True).start()
+            handed_off=True
+            return {"job_id":job_id,"state":"running"}
+        finally:
+            if not handed_off:
+                try:
+                    if temp is not None: temp.cleanup()
+                finally:
+                    paid_lock.release()
 
     @router.post("/api/scope/analyze")
     async def analyze(request: Request, pages: str = Query(default="", max_length=100),
@@ -183,12 +240,13 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
     async def direct(request: Request, pages: str = Query(default="", max_length=100),
                      filename: str = Query(default="학습자료.pdf", max_length=150),
                      subject: str = Query(default="", max_length=50),
-                     count: int = Query(default=5, ge=1, le=MAX_QUESTIONS),
+                     count: int = Query(default=10, ge=1, le=MAX_QUESTIONS),
+                     background: bool = Query(default=False),
                      confirmed: bool = Query(default=False),
                      account: Account = Depends(require_account)):
         mode, collection = config()
         return await upload(request, account, confirmed, direct_file, pages, account,
-                            collection, mode, filename, subject, count)
+                            collection, mode, filename, subject, count,background=background)
 
     @router.get("/api/scope/questions")
     def questions(account: Account = Depends(require_account)):

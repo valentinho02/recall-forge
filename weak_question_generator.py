@@ -207,6 +207,8 @@ def eligibility_reason(row: dict, status: dict, mode: str, minimum: int, at) -> 
     # Never treat an existing remediation card as a new parent.
     if row.get("question_type") == "photo":
         return "manual_photo_no_text_source"
+    if row.get("question_type") == "short_answer":
+        return "concept_remediation_not_supported"
     if row.get("question_scope", "shared") != "shared" and (
             not status.get("scope_root") or status.get("is_remediation")):
         return "personal_variant_not_a_parent"

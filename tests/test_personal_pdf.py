@@ -17,6 +17,18 @@ DOC = Document("systems.pdf",1,[Page(1,TEXT,True)])
 QA = {"action":"keep","requires_human_review":False,"issues":[],"reason":"Grounded",
       "scores_before":SCORE_WEIGHTS,"scores_after":SCORE_WEIGHTS,"candidate":ITEM}
 
+CONCEPT = {"question":"가상 메모리를 이용하는 프로세스에서 논리 주소 공간과 물리 메모리 크기는 어떤 관계에 있을 수 있는가?",
+    "answer":"논리 주소 공간이 물리 메모리보다 클 수 있다.",
+    "concept":"가상 메모리","difficulty":"medium","evidence":TEXT,
+    "explanation":"가상 메모리를 사용하면 물리 메모리보다 큰 논리 주소 공간을 사용할 수 있다."}
+
+def fake_chat(client,model,prompt,payload,schema,**kwargs):
+    if model=="gen" or "sources" in payload:
+        return {"items":[{"chunk_id":payload["sources"][0]["chunk_id"],**CONCEPT}]},{}
+    return {"items":[{"question_id":c["question_id"],"pass":True,"score":96,
+        **{k:True for k in ("standalone","grounded","unique_answer","meaningful","notation_safe")},
+        "reason":"명확한 원문 근거"} for c in payload["items"]]},{}
+
 class PrivatePdf(unittest.TestCase):
     def chunks(self, owner="alice", mode="study"):
         return prepare_document(DOC,owner,mode,"study","corpus","운영체제",3,"systems.pdf")[2]
@@ -33,31 +45,42 @@ class PrivatePdf(unittest.TestCase):
         self.assertEqual(ca["question_text"].replace("____",ca["answer"]),TEXT)
 
     def test_grounded_generation_and_real_qa_validator(self):
-        with patch("personal_pdf.call_json",return_value=({"items":[ITEM]},{})), \
-             patch("question_refiner.call_json",return_value=(QA,{})):
+        from answer_evaluator import preflight
+        with patch("personal_pdf.call_json",side_effect=fake_chat):
             cards,fail,calls=generate_cards(None,self.chunks(),3,"study","corpus","gen","qa",[])
         self.assertEqual(len(cards),1)
-        self.assertEqual(cards[0]["quality_score"],100)
+        self.assertEqual(cards[0]["quality_score"],96)
         self.assertEqual(calls,2)
         self.assertEqual(fail,{})
+        self.assertEqual(cards[0]["question_type"],"short_answer")
+        self.assertIsNone(preflight({**self.chunks()[0],**cards[0]}))
+        self.assertIsNotNone(preflight({**self.chunks()[0],**cards[0],"evidence_start":1}))
 
     def test_ungrounded_and_low_quality_are_not_saved(self):
-        with patch("personal_pdf.call_json",return_value=({"items":[{**ITEM,"answer":"invented"}]},{})), \
-             patch("question_refiner.call_json") as ref:
+        def bad(client,model,prompt,payload,schema,**kwargs):
+            if model=="gen":
+                return {"items":[{"chunk_id":payload["sources"][0]["chunk_id"],**CONCEPT,
+                                  "question":"Highly simple ____ (RISC)"}]},{}
+            self.fail("Invalid question must not reach QA")
+        with patch("personal_pdf.call_json",side_effect=bad):
             cards,fail,calls=generate_cards(None,self.chunks(),1,"study","corpus","gen","qa",[])
             self.assertEqual(cards,[])
-            ref.assert_not_called()
-        with patch("personal_pdf.call_json",return_value=({"items":[ITEM]},{})), \
-             patch("question_refiner.call_json",return_value=({**QA,"requires_human_review":True},{})):
+            self.assertEqual(calls,1)
+        def reject(*args,**kwargs):
+            result,usage=fake_chat(*args,**kwargs)
+            if args[1]=="qa":
+                result["items"][0]["standalone"]=False
+            return result,usage
+        with patch("personal_pdf.call_json",side_effect=reject):
             cards,fail,calls=generate_cards(None,self.chunks(),1,"study","corpus","gen","qa",[])
-        self.assertEqual(cards,[])
-        self.assertEqual(fail,{"quality_review_required":1})
+            self.assertEqual(cards,[])
+            self.assertEqual(fail,{"quality_review_required":1})
 
     def test_invalid_pdf_limits_and_selection(self):
         with self.assertRaises(ValueError):
             prepare_document(Document("blank",1,[Page(1,"",False)]),"a","study","s","c","",5,"blank")
         with self.assertRaises(ValueError):
-            prepare_document(DOC,"a","study","s","c","운영체제",6,"x")
+            prepare_document(DOC,"a","study","s","c","운영체제",31,"x")
         with self.assertRaises(ValueError):
             prepare_document(DOC,"a","study","s","c","전체",1,"x")
 
@@ -103,14 +126,13 @@ class PrivatePdfDatabase(unittest.TestCase):
                 other=create_account(conn,"pdf_b_"+suffix,"fixture-password-123")
             kw=dict(db_connect=db_connect,owner=owner.user_id,mode="study",collection=collection,
                     corpus=corpus,filename="systems.pdf",subject="운영체제",count=3)
-            with patch("personal_pdf.call_json",return_value=({"items":[ITEM]},{})) as gen, \
-                 patch("question_refiner.call_json",return_value=(QA,{})), \
+            with patch("personal_pdf.call_json",side_effect=fake_chat) as gen, \
                  patch("personal_pdf.vectorize",return_value=(vector.reshape(1,-1),{"requests":1})):
                 result=run_direct_pdf(None,DOC,**kw)
                 replay=run_direct_pdf(None,DOC,**kw)
             self.assertEqual(result["created"],1)
             self.assertTrue(replay["replayed"]);self.assertEqual(replay["chat_calls"],0)
-            gen.assert_called_once()
+            self.assertEqual(gen.call_count,2)
             with db_connect() as conn:
                 register_vector(conn)
                 cards=read_cards(conn,collection,corpus,owner.user_id,"study")

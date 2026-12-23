@@ -376,19 +376,18 @@ function scopePage(){
  '<article class="card account-card"><div class="card-header"><h2>학습 자료</h2></div>'+
  (!account.api_key_saved||keyRejected?notice(keyRejected?"Upstage 인증에 실패했습니다. 설정에서 유효한 키를 다시 등록하세요.":"설정에서 Upstage API 키를 먼저 등록하세요."):"")+
  '<form id="pdfForm"><label class="answer-label" for="studyPdf">PDF 파일</label><input class="field" id="studyPdf" type="file" accept="application/pdf,.pdf" required '+(disabled?"disabled":"")+'>'+
- '<label class="answer-label" for="scopePages">PDF 페이지 범위</label><input class="field" id="scopePages" type="text" maxlength="100" placeholder="예: 15-16 또는 1-3,5" '+(disabled?"disabled":"")+'>'+
- '<p class="help">20MB 이하, 최대 10페이지. 비워 두면 10페이지 이하 문서 전체를 분석합니다.</p>'+
+ '<p class="help">PDF 전체를 분석합니다. 20MB 이하 · 최대 300쪽 (범위 분석은 150쪽).</p>'+
  '<p class="help">일반 PDF는 업로드한 내용 자체에서 출제합니다. 기존 변리사 자료집에서 관련 문제를 찾으려면 범위 분석을 선택하세요.</p>'+
  '<label class="answer-label" for="directSubject">과목 (선택)</label><input class="field" id="directSubject" maxlength="50" placeholder="비워 두면 자동 분류" '+(disabled?"disabled":"")+'>'+
- '<label class="answer-label" for="directCount">자동 출제 문제 수</label><select class="field" id="directCount" '+(disabled?"disabled":"")+'><option value="1">1개</option><option value="3">3개</option><option value="5" selected>5개</option></select>'+
- '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>선택 범위의 텍스트를 Upstage로 전송하는 데 동의합니다. 자동 출제 시 개인 자료로 텍스트와 임베딩이 저장되며 Chat 최대 11회, 임베딩 최대 2회 비용이 발생할 수 있습니다.</span></label>'+
+ '<label class="answer-label" for="directCount">자동 출제 문제 수</label><select class="field" id="directCount" '+(disabled?"disabled":"")+'><option value="1">1개</option><option value="3">3개</option><option value="5">5개</option><option value="10" selected>10개</option><option value="20">20개</option><option value="30">30개</option></select>'+
+ '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>PDF 전체를 Upstage로 전송하는 데 동의합니다. 문서 인식·출제·검수·임베딩 비용은 페이지와 텍스트 분량에 따라 발생합니다. 개인 자료로 추출 텍스트와 임베딩이 저장됩니다.</span></label>'+
  '<div class="action-row"><button class="primary" id="directGenerate" type="submit" '+(disabled?"disabled":"")+'>PDF에서 자동 출제</button><button class="secondary" id="legacyScope" type="submit" '+(disabled?"disabled":"")+'>범위 분석</button></div></form>'+status+'</article>';
  if(directResult){
    html+='<article class="card"><div class="card-header"><h2>자동 출제 결과</h2></div>'+
      '<p><strong>'+esc(directResult.subject)+'</strong> · '+esc(directResult.filename)+'</p>'+
      '<p>'+esc(directResult.created)+'개 문제 자동 검수 통과 및 복습 추가 (요청 '+esc(directResult.requested)+'개)'+(directResult.replayed?' · 기존 결과':'')+'</p>'+
      directResult.warnings.map(w=>notice(w)).join("")+
-     '<p class="help">Chat '+esc(directResult.chat_calls)+'회 · 임베딩 '+esc(directResult.embedding_calls)+'회</p>'+
+     '<p class="help">문서 인식 '+esc(directResult.parsed_pages??directResult.pages?.length??0)+'쪽 · 출제 가능한 '+esc(directResult.readable_pages??directResult.pages?.length??0)+'쪽 · Chat '+esc(directResult.chat_calls)+'회 · 임베딩 '+esc(directResult.embedding_calls)+'회</p>'+
      '<button class="secondary" data-subject="'+esc(directResult.subject)+'">이 과목 복습</button></article>';
  }
  if(scopeData){
@@ -420,7 +419,7 @@ function updateScopeControls(){
      (scopeData.status==="partial"&&!$("allowPartial")?.checked);
 }
 async function analyzePdf(){
- const file=$("studyPdf").files[0],pages=$("scopePages").value.trim();
+ const file=$("studyPdf").files[0],pages="";
  if(!file||!$("pdfConsent").checked)return;
  if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
  busy=true;scopeTask="학습 범위 분석 중…";scopeNotice="";directResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;render();
@@ -432,14 +431,27 @@ async function analyzePdf(){
  finally{busy=false;scopeTask="";render()}
 }
 async function generateDirectPdf(){
- const file=$("studyPdf").files[0],pages=$("scopePages").value.trim();
+ const file=$("studyPdf").files[0],pages="";
  const subject=$("directSubject").value.trim(),count=$("directCount").value;
  if(!file||!$("pdfConsent").checked||busy)return;
  if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
  busy=true;scopeTask="PDF 읽기 · 문제 생성 · 자동 검수 중…";scopeNotice="";scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;render();
  try{
-   const params=new URLSearchParams({pages,subject,count,filename:file.name,confirmed:"true"});
-   directResult=await api("scope/direct?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
+   const params=new URLSearchParams({pages,subject,count,filename:file.name,confirmed:"true",background:"true"});
+   let result=await api("scope/direct?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
+   if(result.job_id){
+     const jobId=result.job_id;
+     while(account){
+       await new Promise(resolve=>setTimeout(resolve,2000));
+       const job=await api("scope/jobs/"+encodeURIComponent(jobId));
+       if(job.state==="error")throw new Error(job.message);
+       if(job.state==="ready"){result=job.result;break}
+       const stage={reading:"문서 인식",generating:"개념 문제 생성 및 검수",embedding:"학습 자료 저장"}[job.stage]||"처리";
+       scopeTask=stage+" 중"+(job.total?" · "+job.done+" / "+job.total:"")+"…";
+       if(route()==="scope")render();
+     }
+   }
+   directResult=result;
    scopeNotice="자동 출제 완료";personalLoaded=false;topicLoaded=false;
    scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true;
    await refresh();
