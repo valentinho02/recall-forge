@@ -70,6 +70,17 @@ class ScopeWeb(unittest.TestCase):
             self.assertEqual(direct.call_args.kwargs["subject"],"운영체제")
             self.assertEqual(direct.call_args.kwargs["count"],3)
 
+    def test_direct_pdf_quantity_limit(self):
+        with patch.object(scope_web,"run_direct_pdf",return_value={"created":0}) as direct, \
+             patch.object(scope_web,"read_full_pdf",return_value=(None,{"parsed_pages":1})):
+            def req(count):
+                return self.client.post(f"/api/scope/direct?confirmed=true&count={count}",
+                    content=fixture_pdf(),headers={"Content-Type":"application/pdf"})
+            self.assertEqual(req(101).status_code,422)
+            direct.assert_not_called()
+            self.assertEqual(req(100).status_code,200)
+            self.assertEqual(direct.call_args.kwargs["count"],100)
+
     def test_background_status_is_owner_only(self):
         import time
         from threading import Event
@@ -107,7 +118,7 @@ class ScopeWeb(unittest.TestCase):
 
     def test_progress_bounds(self):
         self.assertEqual(scope_web.job_percentage("inspecting",0,0),0)
-        self.assertEqual(scope_web.job_percentage("generating",1,2),65)
+        self.assertEqual(scope_web.job_percentage("generating",1,2),59)
         self.assertEqual(scope_web.job_percentage("saving",100,100),99)
 
     def test_requires_explicit_consent(self):

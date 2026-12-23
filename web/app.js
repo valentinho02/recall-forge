@@ -415,14 +415,15 @@ function scopePage(){
  '<p class="help">PDF 전체를 분석합니다. 20MB 이하 · 최대 300쪽 (범위 분석은 150쪽).</p>'+
  '<p class="help">일반 PDF는 업로드한 내용 자체에서 출제합니다. 기존 변리사 자료집에서 관련 문제를 찾으려면 범위 분석을 선택하세요.</p>'+
  '<label class="answer-label" for="directSubject">과목 (선택)</label><input class="field" id="directSubject" maxlength="50" placeholder="비워 두면 자동 분류" '+(disabled?"disabled":"")+'>'+
- '<label class="answer-label" for="directCount">자동 출제 문제 수</label><select class="field" id="directCount" '+(disabled?"disabled":"")+'><option value="1">1개</option><option value="3">3개</option><option value="5">5개</option><option value="10" selected>10개</option><option value="20">20개</option><option value="30">30개</option></select>'+
- '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>PDF 전체를 Upstage로 전송하는 데 동의합니다. 문서 인식·출제·검수·임베딩 비용은 페이지와 텍스트 분량에 따라 발생합니다. 개인 자료로 추출 텍스트와 임베딩이 저장됩니다.</span></label>'+
+ '<label class="answer-label" for="directCount">자동 출제 문제 수</label><select class="field" id="directCount" '+(disabled?"disabled":"")+'><option value="1">1개</option><option value="3">3개</option><option value="5">5개</option><option value="10">10개</option><option value="20" selected>20개</option><option value="30">30개</option><option value="50">50개</option><option value="75">75개</option><option value="100">100개</option></select>'+'<p class="help">원문 근거가 충분한 단답·서술형 문제를 출제합니다. 부족한 문항은 추가 생성·검수를 시도하며 실제 생성 수는 요청보다 적을 수 있습니다.</p>'+
+ '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>PDF 전체를 Upstage로 전송하는 데 동의합니다. 문서 인식·출제·검수·임베딩 비용은 페이지, 텍스트 분량 및 요청 문제 수(추가 출제 포함)에 따라 발생합니다. 개인 자료로 추출 텍스트와 임베딩이 저장됩니다.</span></label>'+
  '<div class="action-row"><button class="primary" id="directGenerate" type="submit" '+(disabled?"disabled":"")+'>PDF에서 자동 출제</button><button class="secondary" id="legacyScope" type="submit" '+(disabled?"disabled":"")+'>범위 분석</button></div></form>'+status+'</article>';
  if(directResult){
    html+='<article class="card"><div class="card-header"><h2>자동 출제 결과</h2></div>'+
      '<p><strong>'+esc(directResult.subject)+'</strong> · '+esc(directResult.filename)+'</p>'+
      '<p>'+esc(directResult.created)+'개 문제 자동 검수 통과 및 복습 추가 (요청 '+esc(directResult.requested)+'개)'+(directResult.replayed?' · 기존 결과':'')+'</p>'+
      directResult.warnings.map(w=>notice(w)).join("")+
+     (directResult.rejected&&Object.keys(directResult.rejected).length?'<p class="help">제외 내역: '+[["invalid_candidate","질문·근거 형식"],["duplicate","중복"],["quality_review_required","검수 불통과"],["no_grounded_candidate","유효 후보 없음 (묶음)"],["incomplete_generation","생성 응답 미완료"],["incomplete_qa","검수 응답 미완료"]].filter(([key])=>directResult.rejected[key]).map(([key,label])=>label+' '+esc(directResult.rejected[key])+'회').join(" · ")+'</p>':"")+
      '<p class="help">문서 인식 '+esc(directResult.parsed_pages??directResult.pages?.length??0)+'쪽 · 출제 가능한 '+esc(directResult.readable_pages??directResult.pages?.length??0)+'쪽 · Chat '+esc(directResult.chat_calls)+'회 · 임베딩 '+esc(directResult.embedding_calls)+'회</p>'+
      '<button class="secondary" data-subject="'+esc(directResult.subject)+'">이 과목 복습</button></article>';
  }
@@ -479,8 +480,8 @@ async function waitDirectPdf(jobId){
    if(account!==owner)return null;
    if(job.state==="error"){setPdfJob(null);throw new Error(job.message)}
    if(job.state==="ready"){setPdfJob(null);scopeProgress=100;return job.result}
-   const stage={inspecting:"PDF 확인",reading:"문서 인식",classifying:"과목 분류·자료 준비",generating:"문제 생성 및 자동 검수",embedding:"학습 자료 임베딩",saving:"문제 저장"}[job.stage]||"처리";
-   const amount=job.total?" · "+job.done+" / "+job.total+(job.stage==="reading"||job.stage==="inspecting"?"쪽":job.stage==="generating"?"단계":""):"";
+   const stage={inspecting:"PDF 확인",reading:"문서 인식",classifying:"과목 분류·자료 준비",generating:"문제 생성 및 자동 검수",refilling:"부족한 문제 추가 출제 및 검수",embedding:"학습 자료 임베딩",saving:"문제 저장"}[job.stage]||"처리";
+   const amount=job.total?" · "+job.done+" / "+job.total+(job.stage==="reading"||job.stage==="inspecting"?"쪽":(job.stage==="generating"||job.stage==="refilling")?"단계":""):"";
    scopeTask=stage+amount+" 처리 중";
    if(Number.isFinite(job.progress_percent))scopeProgress=Math.max(scopeProgress??0,Math.min(99,Math.max(0,Math.floor(job.progress_percent))));
    if(route()==="scope")render();

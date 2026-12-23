@@ -21,7 +21,7 @@ from scope_analyzer import SUBJECTS, extract_pdf, make_batches, analyze_scope
 from query_rewriter import build_retrieval_plan
 from rag_question_generator import select_topics, run_generation, list_assignments
 from question_refiner import model_from_env
-from personal_pdf import run_direct_pdf, MAX_QUESTIONS, PDFInputError
+from personal_pdf import run_direct_pdf, MAX_QUESTIONS, DEFAULT_QUESTIONS, PDFInputError
 from pdf_reader_quality import read_full_pdf
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -36,7 +36,7 @@ MAX_CACHED = 32
 # come from completed real work; 100 is reserved for committed results.
 PROGRESS_STAGES = {
     "inspecting": (0, 5), "reading": (5, 40), "classifying": (40, 45),
-    "generating": (45, 85), "embedding": (85, 96), "saving": (96, 99),
+    "generating": (45, 73), "refilling": (73, 85), "embedding": (85, 96), "saving": (96, 99),
 }
 
 
@@ -260,7 +260,7 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
     async def direct(request: Request, pages: str = Query(default="", max_length=100),
                      filename: str = Query(default="학습자료.pdf", max_length=150),
                      subject: str = Query(default="", max_length=50),
-                     count: int = Query(default=10, ge=1, le=MAX_QUESTIONS),
+                     count: int = Query(default=DEFAULT_QUESTIONS, ge=1, le=MAX_QUESTIONS),
                      background: bool = Query(default=False),
                      confirmed: bool = Query(default=False),
                      account: Account = Depends(require_account)):

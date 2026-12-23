@@ -39,12 +39,12 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
         case "/api/scope/direct":
           assert.equal(request.headers()["content-type"],"application/pdf");
           assert.equal(u.searchParams.get("subject"),"운영체제");
-          assert.equal(u.searchParams.get("count"),"3");
+          assert.equal(u.searchParams.get("count"),"100");
           assert.equal(u.searchParams.get("background"),"true");
           data={job_id:"fixture-job",state:"running"};break;
         case "/api/scope/jobs/fixture-job":
-          if(++jobPoll===1){data={state:"running",stage:"reading",done:10,total:23,progress_percent:20};break}
-          direct=true;data={state:"ready",result:{subject:"운영체제",filename:"systems.pdf",requested:3,created:1,
+          if(++jobPoll===1){data={state:"running",stage:"refilling",done:2,total:8,progress_percent:76};break}
+          direct=true;data={state:"ready",result:{subject:"운영체제",filename:"systems.pdf",requested:100,created:1,
             warnings:[],chat_calls:2,embedding_calls:1,parsed_pages:23,readable_pages:23}};break;
         case "/api/scope/analyze":
           assert.equal(request.headers()["content-type"],"application/pdf");
@@ -122,10 +122,10 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     await page.waitForFunction(()=>{const el=document.getElementById("studyPdf");return el&&!el.disabled});
     await page.locator("#studyPdf").setInputFiles({name:"systems.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
     await page.locator("#directSubject").fill("운영체제");
-    await page.locator("#directCount").selectOption("3");
+    await page.locator("#directCount").selectOption("100");
     await page.locator("#pdfConsent").check();
     await page.getByRole("button",{name:"PDF에서 자동 출제",exact:true}).click();
-    await page.locator('progress[value="20"]').waitFor();
+    await page.locator('progress[value="76"]').waitFor();
     await page.reload();
     await page.getByRole("heading",{name:"자동 출제 결과",exact:true}).waitFor();
     await page.locator('progress[value="100"]').waitFor();
