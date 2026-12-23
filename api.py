@@ -33,7 +33,7 @@ from answer_evaluator import MAX_ANSWER_LENGTH, evaluate_answer, preflight
 from review_scheduler import (
     check_due, check_question_access, due_rows, get_existing_event, history,
     now_utc, public_question, read_cards, record_review, stats_for, user_card,
-    weak_questions,
+    weak_questions, accuracy_rows, reset_accuracy, local_time,
 )
 
 from accounts import (
@@ -309,7 +309,9 @@ def dashboard(account: Account = Depends(require_account)):
         with db_connect() as conn:
             corpus = active_corpus(conn, collection)
             rows = read_cards(conn, collection, corpus, user, mode)
-            summary = stats_for(rows, at)
+            stat_rows, cutoff = accuracy_rows(conn, collection, corpus, user, mode, rows)
+            summary = stats_for(stat_rows, at)
+            summary["accuracy_reset_at_kst"] = local_time(cutoff)
             catalog = subject_catalog(conn, collection, corpus, user, mode, rows, at)
             weak = weak_questions(rows, 100)
             recent = history(conn, collection, corpus, user, mode, 10)
@@ -328,6 +330,28 @@ def dashboard(account: Account = Depends(require_account)):
                      "count": counts.get(str(today - timedelta(days=6-i)), 0)} for i in range(7)]
         return {"user": account.username, "mode": mode, "stats": summary, "subject_catalog": catalog, "weak_questions": weak,
                 "history": recent, "activity": activity}
+
+
+class AccuracyResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    confirmed: Literal[True]
+
+
+@app.post("/api/stats/reset-accuracy")
+def reset_accuracy_api(body: AccuracyResetRequest, account: Account = Depends(require_account)):
+    # Same operation lock as grading, so an in-flight answer cannot be
+    # accidentally counted on the wrong side of the reset.
+    if not grading_lock.acquire(blocking=False):
+        raise HTTPException(409, "다른 분석 또는 채점이 진행 중입니다. 잠시 후 다시 시도하세요.")
+    try:
+        with service_errors():
+            mode, collection = settings()
+            with db_connect() as conn:
+                corpus=active_corpus(conn, collection)
+                cutoff=reset_accuracy(conn,collection,corpus,account.user_id,mode)
+            return {"reset":True, "accuracy_reset_at_kst":local_time(cutoff)}
+    finally:
+        grading_lock.release()
 
 
 def subject_catalog(conn, collection, corpus, user, mode, cards, at):

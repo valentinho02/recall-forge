@@ -13,11 +13,11 @@ const difficulty={easy:"쉬움",medium:"보통",hard:"어려움"};
 const symbols={"민법":"法","특허법":"特","상표법":"商","디자인보호법":"設","물리":"物","화학":"化","생물":"生","지구과학":"地"};
 let dashboard=null, session=null, busy=false, queueLoading=false, loading=true, error="", filter="전체";
 let photoList=[], photoLoaded=false, photoNotice="", discardList=[], discardLoaded=false, discardNotice="";
-let keyRejected=false, keyVerified=false, dashboardRequest=0, dashboardWarning="";
+let keyRejected=false, keyVerified=false, dashboardRequest=0, dashboardWarning="", statsNotice="";
 let account=null, authMode="login", topics=[], catalog=[], chosenSubject="", chosenTopics=new Set(),
   questionLimit=10, practice=false, topicLoaded=false, topicLoading=false, topicRequest=0, topicLoadError="", authError="";
 function showAccountUI(){ $("authScreen").hidden=!!account; $("appShell").hidden=!account; $("mobileNav").hidden=!account; }
-function resetAccount(){photoList=[];photoLoaded=false;photoNotice="";discardList=[];discardLoaded=false;discardNotice=""; keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
+function resetAccount(){photoList=[];photoLoaded=false;photoNotice="";discardList=[];discardLoaded=false;discardNotice=""; keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";scopeProgress=null;scopeJobId=null;statsNotice="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
 function authPage(){
  const register=authMode==="register";
  $("authScreen").innerHTML='<div class="auth-card"><div class="auth-brand"><span class="brand-mark">RF</span><strong>RecallForge</strong></div><h1>'+(register?"회원가입":"로그인")+'</h1><form id="authForm"><label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="32" minlength="3" autocapitalize="none" spellcheck="false"><label for="password">비밀번호</label><input id="password" type="password" name="password" autocomplete="'+(register?"new-password":"current-password")+'" required '+(register?'minlength="10"':'')+' maxlength="128">'+(register?'<p class="help">10자 이상 입력하세요.</p>':'')+notice(authError)+'<button class="primary auth-submit" '+(busy?"disabled":"")+' type="submit">'+(busy?"처리 중…":register?"가입하기":"로그인")+'</button></form><button class="text-link auth-switch" data-action="auth-switch">'+(register?"이미 계정이 있어요 · 로그인":"계정이 없나요? · 회원가입")+'</button></div>';
@@ -161,7 +161,7 @@ function navigate(to){
 }
 function metric(label,value,unit,caption,icon){return '<article class="metric"><div class="metric-top"><span>'+esc(label)+'</span><span class="metric-icon" aria-hidden="true">'+icon+'</span></div><div class="metric-value">'+esc(value)+(unit?'<span>'+esc(unit)+'</span>':'')+'</div>'+(caption?'<p class="metric-caption">'+esc(caption)+'</p>':'')+'</article>'}
 function accuracy(s){return s.accuracy===null?"–":Math.round(s.accuracy*100)}
-function metrics(s){return '<div class="grid metrics">'+metric("복습 대기",s.due_reviews,"문제","","◷")+metric("신규 문제",s.new,"문제","","＋")+metric("정답률",accuracy(s),s.accuracy===null?"":"%","누적 "+s.review_count+"회","◎")+'</div>'}
+function metrics(s){return '<div class="grid metrics">'+metric("복습 대기",s.due_reviews,"문제","","◷")+metric("신규 문제",s.new,"문제","","＋")+metric("정답률",accuracy(s),s.accuracy===null?"":"%",(s.accuracy_reset_at_kst?"초기화 이후 ":"누적 ")+s.review_count+"회","◎")+'</div>'}
 function weakMini(){const a=dashboard.weak_questions.slice(0,3);return a.length?a.map(q=>'<div class="weak-item"><span class="weak-icon">◎</span><span class="weak-details"><strong>'+mathText(q.concept,q.subject)+'</strong><small>'+esc(q.subject)+'</small></span><span class="weak-score">'+(q.incorrect_count+q.partial_count)+'회</span></div>').join(""):'<p class="notice">취약 개념 없음</p>'}
 function subjects(){return dashboard.stats.subjects}
 function subjectCards(){return catalogSubjects().map(s=>{const reviewed=s.total-s.new,percent=s.total?Math.round(reviewed/s.total*100):0;return '<button class="subject" data-subject="'+esc(s.subject)+'"><div class="subject-top"><span class="subject-symbol">'+esc(symbols[s.subject]||"學")+'</span><span class="subject-count">'+esc(subjectState(s))+'</span></div><strong>'+esc(s.subject)+'</strong><small>'+esc(s.total?reviewed+' / '+s.total+'문제 학습':s.chunks!=null?'자료 '+s.chunks+'청크 · 복습 0문제':'복습 0문제')+'</small><div class="bar"><i style="width:'+percent+'%"></i></div></button>'}).join("")}
@@ -260,10 +260,31 @@ async function submitAnswer(manualVerdict=null){
 
 function weakPage(){const list=dashboard.weak_questions.filter(q=>filter==="전체"||q.subject===filter);return header("취약 개념")+weakControls()+'<div class="filter-row">'+["전체",...subjects().map(s=>s.subject)].map(s=>'<button class="filter '+(s===filter?"active":"")+'" data-filter="'+esc(s)+'">'+esc(s)+'</button>').join("")+'</div>'+(list.length?'<div class="grid weak-grid">'+list.map(q=>{const due=!q.due_at_kst||Date.parse(q.due_at_kst)<=Date.now();return '<article class="card weak-card"><div class="subject-label">'+esc(q.subject)+'</div><h3>'+mathText(q.concept,q.subject)+'</h3><p>오답 '+q.incorrect_count+'회 · 부분정답 '+q.partial_count+'회 · 어려운 회상 '+q.hard_count+'회</p><div class="bottom"><span>'+esc(due?"복습 대기":date(q.due_at_kst))+'</span><button class="secondary" data-weak="'+esc(q.question_id)+'" '+(due?"":"disabled")+'>복습하기</button></div></article>'}).join("")+'</div>':empty("취약 개념 없음"))}
 function chart(){const days=dashboard.activity,max=Math.max(1,...days.map(d=>d.count));return '<div class="chart" role="img" aria-label="최근 7일 학습 횟수">'+days.map((d,i)=>'<div class="chart-col"><span class="chart-count">'+d.count+'</span><div class="chart-bar" style="height:'+Math.max(3,Math.round(d.count/max*155))+'px"></div><span class="chart-label">'+(i===6?"오늘":new Intl.DateTimeFormat("ko-KR",{weekday:"short",timeZone:"Asia/Seoul"}).format(new Date(d.day+"T12:00:00+09:00")))+'</span></div>').join("")+'</div>'}
-function statsPage(){const s=dashboard.stats;return header("학습 통계")+dashboardStatus()+metrics(s)+'<div class="stat-layout"><article class="card"><div class="card-header"><h2>최근 7일 학습량</h2></div>'+chart()+'</article><article class="card"><div class="card-header"><h2>과목별 정답률</h2></div>'+subjects().map(x=>'<div class="stat-subject"><div class="stat-subject-head"><span>'+esc(x.subject)+'</span><span>'+(x.accuracy===null?"학습 전":accuracy(x)+"%")+'</span></div><div class="bar"><i style="width:'+(x.accuracy===null?0:accuracy(x))+'%"></i></div></div>').join("")+'</article></div><article class="card history"><div class="card-header"><h2>최근 학습 기록</h2></div>'+(dashboard.history.length?dashboard.history.map(e=>'<div class="history-row"><div>'+mathText(e.student_answer,e.subject)+'<small>'+esc(e.subject)+'</small></div><span class="verdict '+esc(e.verdict)+'">'+esc(labels[e.verdict])+'</span><span class="time">'+date(e.reviewed_at_kst)+'</span></div>').join(""):notice("학습 기록 없음"))+'</article>'}
+function statsPage(){const s=dashboard.stats;return header("학습 통계")+dashboardStatus()+metrics(s)+
+ '<article class="card accuracy-reset"><div><h2>정답률 초기화</h2><p class="help">'+(s.accuracy_reset_at_kst?'집계 시작: '+esc(date(s.accuracy_reset_at_kst))+' · ':'')+'현재 학습 자료의 정답률을 다시 집계합니다. 복습 일정과 기존 학습 기록은 유지됩니다.</p></div><button class="secondary reset-accuracy-button" data-action="reset-accuracy" '+(busy?"disabled":"")+'>초기화</button></article>'+notice(statsNotice)+'<div class="stat-layout"><article class="card"><div class="card-header"><h2>최근 7일 학습량</h2></div>'+chart()+'</article><article class="card"><div class="card-header"><h2>과목별 정답률</h2></div>'+subjects().map(x=>'<div class="stat-subject"><div class="stat-subject-head"><span>'+esc(x.subject)+'</span><span>'+(x.accuracy===null?"학습 전":accuracy(x)+"%")+'</span></div><div class="bar"><i style="width:'+(x.accuracy===null?0:accuracy(x))+'%"></i></div></div>').join("")+'</article></div><article class="card history"><div class="card-header"><h2>최근 학습 기록</h2></div>'+(dashboard.history.length?dashboard.history.map(e=>'<div class="history-row"><div>'+mathText(e.student_answer,e.subject)+'<small>'+esc(e.subject)+'</small></div><span class="verdict '+esc(e.verdict)+'">'+esc(labels[e.verdict])+'</span><span class="time">'+date(e.reviewed_at_kst)+'</span></div>').join(""):notice("학습 기록 없음"))+'</article>'}
 function render(){showAccountUI();if(!account){authPage();return}const r=route();$("profileName").textContent=account.username;$("breadcrumb").textContent=titles[r];$("todayDate").textContent=dt.format(new Date());$("navDue").textContent=dashboard?(dashboard.stats.due_reviews+dashboard.stats.new):"–";document.querySelectorAll("[data-nav]").forEach(b=>{b.classList.toggle("active",b.dataset.nav===r);if(b.matches("button")){if(b.dataset.nav===r)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}});
  if(r==="photos"||r==="discarded"){$("main").innerHTML=extraPage(r);document.title="RecallForge · "+titles[r];return}if(r==="settings"){$("main").innerHTML=settingsPage();return}if(r==="personal"){$("main").innerHTML=personalPage();document.title="RecallForge · "+titles[r];return}if(r==="scope"){$("main").innerHTML=scopePage();updateScopeControls();document.title="RecallForge · "+titles[r];return}if(!dashboard){$("main").innerHTML=header("오늘의 학습")+(loading?'<div class="card empty">데이터를 불러오는 중…</div>':notice(error)+'<button class="primary" data-action="retry">다시 연결</button>');return}
  $("main").innerHTML=(r==="home"?home():r==="study"?study():r==="weak"?weakPage():statsPage());document.title="RecallForge · "+titles[r];
+}
+async function resetAccuracy(){
+ if(busy||!account)return;
+ if(!confirm("현재 학습 자료의 전체·과목별 정답률을 초기화할까요? 기존 문제, 복습 일정, 오답 기록은 그대로 유지됩니다. 초기화 이후 채점부터 새 통계에 반영됩니다."))return;
+ busy=true;statsNotice="";render();
+ let confirmed=false;
+ try{
+   const result=await api("stats/reset-accuracy",{method:"POST",body:JSON.stringify({confirmed:true})});
+   if(result.reset!==true)throw new Error("초기화 결과를 확인할 수 없습니다.");
+   confirmed=true;
+   // Immediately clear only the displayed counters. Replace with canonical
+   // server data on refresh, without touching due/new, history or weak concepts.
+   const zero=s=>({...s,accuracy:null,review_count:0,correct_count:0,partial_count:0,incorrect_count:0,again_count:0,hard_count:0,
+       accuracy_reset_at_kst:result.accuracy_reset_at_kst});
+   dashboardRequest++;
+   if(dashboard)dashboard={...dashboard,stats:{...zero(dashboard.stats),subjects:dashboard.stats.subjects.map(zero)}};
+   statsNotice="정답률을 초기화했습니다. 앞으로의 채점 결과부터 집계합니다.";
+   await refresh();
+ }catch(e){statsNotice=confirmed?"정답률을 초기화했습니다. 서버 통계를 다시 조회해 주세요.":e.message}
+ finally{busy=false;render()}
 }
 async function discardCurrent(){
  const s=session,q=s?.questions[s.index];if(!q||busy||s.pending)return;
@@ -317,6 +338,8 @@ document.addEventListener("click",async e=>{
  case "next":case "skip":advance();break;
  case "retry":boot();break;
  case "refresh-dashboard":void refreshReviewStats();break;
+ case "reset-accuracy":await resetAccuracy();break;
+ case "pdf-resume":await resumeDirectPdf();break;
  case "logout":
    busy=true;try{await api("auth/logout",{method:"POST"});resetAccount();authError="";location.hash="home"}catch(e){error=e.message}finally{busy=false;render()}break;
  case "delete-key":
@@ -357,11 +380,23 @@ async function boot(){
  catch(e){if(!account){authError=e.message==="로그인이 필요합니다."?"":e.message;}else{error=e.message}}
  finally{loading=false;busy=false;render();if(account&&route()==="study"&&!session)loadTopics();if(account&&route()==="scope")loadScopeQuestions();if(account&&route()==="personal")loadPersonal();if(account&&["photos","discarded"].includes(route()))loadExtras()}
 }
-// PDF scope UI: never persists document, API key, or scope in browser storage.
+// PDF scope UI: only the opaque job identifier is retained in sessionStorage; no PDF, key or source text.
 let scopeData=null, scopeSelected=new Set(), scopeResults=null, directResult=null, scopeQuestions=[],
-    scopeLoaded=false, scopeNotice="", scopeTask="";
+    scopeLoaded=false, scopeNotice="", scopeTask="", scopeProgress=null, scopeJobId=null;
+function savedPdfJob(){
+ if(!account)return null;
+ if(scopeJobId)return scopeJobId;
+ try{return sessionStorage.getItem("rf-pdf-job:"+account.username)}catch{return null}
+}
+function setPdfJob(id){
+ scopeJobId=id;
+ if(!account)return;
+ try{const key="rf-pdf-job:"+account.username;if(id)sessionStorage.setItem(key,id);else sessionStorage.removeItem(key)}catch{}
+}
 async function loadScopeQuestions(){
- if(!account||busy||scopeLoaded)return;
+ if(!account||busy)return;
+ if(savedPdfJob()){await resumeDirectPdf();return}
+ if(scopeLoaded)return;
  busy=true;render();
  try{scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true}
  catch(e){scopeNotice=e.message}
@@ -369,8 +404,9 @@ async function loadScopeQuestions(){
 }
 function scopePage(){
  const mode=dashboard?.mode;
- const disabled=busy||!mode||!account.api_key_saved||keyRejected;
- const status=scopeTask?notice(scopeTask):notice(scopeNotice);
+ const pending=!!savedPdfJob(),disabled=busy||pending||!mode||!account.api_key_saved||keyRejected;
+ const status=(scopeProgress!==null?'<div class="pdf-progress" role="status"><div class="pdf-progress-head"><strong>'+esc(scopeTask||(directResult?"출제 완료":"진행 상태"))+'</strong><b>'+scopeProgress+'%</b></div><progress max="100" value="'+scopeProgress+'" aria-label="PDF 출제 진행률"></progress><p class="help">완료된 작업량 기준 예상 진행률입니다.</p></div>':scopeTask?notice(scopeTask):"")+
+ notice(scopeNotice)+(pending&&!busy?'<button type="button" class="secondary" data-action="pdf-resume">진행률 다시 확인</button>':"");
  let html=header("PDF로 문제 만들기")+
  '<div class="action-row"><button class="secondary" data-nav="photos">사진 문제 등록</button></div>'+
  '<article class="card account-card"><div class="card-header"><h2>학습 자료</h2></div>'+
@@ -422,7 +458,7 @@ async function analyzePdf(){
  const file=$("studyPdf").files[0],pages="";
  if(!file||!$("pdfConsent").checked)return;
  if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
- busy=true;scopeTask="학습 범위 분석 중…";scopeNotice="";directResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;render();
+ busy=true;scopeProgress=null;scopeTask="학습 범위 분석 중…";scopeNotice="";directResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;render();
  try{
    const params=new URLSearchParams({pages,confirmed:"true"});
    scopeData=await api("scope/analyze?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
@@ -430,32 +466,58 @@ async function analyzePdf(){
  }catch(e){scopeNotice=e.message}
  finally{busy=false;scopeTask="";render()}
 }
+async function waitDirectPdf(jobId){
+ const owner=account;
+ while(account===owner&&account){
+   let job;
+   try{job=await api("scope/jobs/"+encodeURIComponent(jobId),{timeoutMs:15000})}
+   catch(e){
+     if(e.status===404){setPdfJob(null);throw new Error("처리 상태가 만료되었습니다. 내 PDF 복습 문제를 확인하세요.")}
+     // Keep the ID for retry rather than uploading and charging again.
+     throw new Error("진행 상태를 확인하지 못했습니다. 진행률 다시 확인 버튼을 눌러 주세요.");
+   }
+   if(account!==owner)return null;
+   if(job.state==="error"){setPdfJob(null);throw new Error(job.message)}
+   if(job.state==="ready"){setPdfJob(null);scopeProgress=100;return job.result}
+   const stage={inspecting:"PDF 확인",reading:"문서 인식",classifying:"과목 분류·자료 준비",generating:"문제 생성 및 자동 검수",embedding:"학습 자료 임베딩",saving:"문제 저장"}[job.stage]||"처리";
+   const amount=job.total?" · "+job.done+" / "+job.total+(job.stage==="reading"||job.stage==="inspecting"?"쪽":job.stage==="generating"?"단계":""):"";
+   scopeTask=stage+amount+" 처리 중";
+   if(Number.isFinite(job.progress_percent))scopeProgress=Math.max(scopeProgress??0,Math.min(99,Math.max(0,Math.floor(job.progress_percent))));
+   if(route()==="scope")render();
+   await new Promise(resolve=>setTimeout(resolve,2000));
+ }
+ return null;
+}
+async function finishDirectPdf(result){
+ if(!result||!account)return;
+ directResult=result;scopeProgress=100;scopeTask="출제 완료";
+ scopeNotice="자동 출제 완료";personalLoaded=false;topicLoaded=false;
+ if(route()==="scope")render();
+ try{scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true;await refresh()}
+ catch(e){scopeNotice="문제 생성 완료. 복습 목록을 새로고침하세요."}
+}
+async function resumeDirectPdf(){
+ const jobId=savedPdfJob();if(!jobId||busy)return;
+ busy=true;scopeJobId=jobId;scopeNotice="";scopeTask="출제 진행률 확인 중…";scopeProgress=scopeProgress??0;render();
+ try{await finishDirectPdf(await waitDirectPdf(jobId))}
+ catch(e){scopeNotice=e.message;if(!savedPdfJob())scopeProgress=null}
+ finally{busy=false;scopeTask="";render()}
+}
 async function generateDirectPdf(){
  const file=$("studyPdf").files[0],pages="";
  const subject=$("directSubject").value.trim(),count=$("directCount").value;
- if(!file||!$("pdfConsent").checked||busy)return;
+ if(!file||!$("pdfConsent").checked||busy||savedPdfJob())return;
  if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
- busy=true;scopeTask="PDF 읽기 · 문제 생성 · 자동 검수 중…";scopeNotice="";scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;render();
+ busy=true;scopeTask="PDF 업로드 중…";scopeProgress=null;scopeNotice="";scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;render();
  try{
    const params=new URLSearchParams({pages,subject,count,filename:file.name,confirmed:"true",background:"true"});
    let result=await api("scope/direct?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
    if(result.job_id){
-     const jobId=result.job_id;
-     while(account){
-       await new Promise(resolve=>setTimeout(resolve,2000));
-       const job=await api("scope/jobs/"+encodeURIComponent(jobId));
-       if(job.state==="error")throw new Error(job.message);
-       if(job.state==="ready"){result=job.result;break}
-       const stage={reading:"문서 인식",generating:"개념 문제 생성 및 검수",embedding:"학습 자료 저장"}[job.stage]||"처리";
-       scopeTask=stage+" 중"+(job.total?" · "+job.done+" / "+job.total:"")+"…";
-       if(route()==="scope")render();
-     }
+     setPdfJob(result.job_id);scopeProgress=0;
+     result=await waitDirectPdf(result.job_id);
    }
-   directResult=result;
-   scopeNotice="자동 출제 완료";personalLoaded=false;topicLoaded=false;
-   scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true;
-   await refresh();
- }catch(e){scopeNotice=e.message}
+   await finishDirectPdf(result);
+ }catch(e){scopeNotice=e.message;if(!savedPdfJob())scopeProgress=null}
  finally{busy=false;scopeTask="";render()}
 }
 async function generateScope(){
@@ -463,7 +525,7 @@ async function generateScope(){
  const ids=[...scopeSelected],partial=!!$("allowPartial")?.checked;
  if(scopeData.status==="partial"&&!partial)return;
  if(!confirm("선택한 "+ids.length+"개 주제로 문제를 생성할까요? 본인 API 키로 검색·검수 비용이 발생합니다.\nChat 최대 "+(1+2*ids.length)+"회, 임베딩 최대 1회"))return;
- busy=true;scopeTask="검색 및 문제 생성·검수 중…";scopeNotice="";scopeResults=null;render();
+ busy=true;scopeProgress=null;scopeTask="검색 및 문제 생성·검수 중…";scopeNotice="";scopeResults=null;render();
  try{
    scopeResults=await api("scope/generate",{method:"POST",body:JSON.stringify({scope_id:scopeData.scope_id,topic_ids:ids,allow_partial:partial,confirmed:true})});
    scopeNotice="문제 생성 완료";

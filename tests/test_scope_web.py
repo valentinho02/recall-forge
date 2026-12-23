@@ -72,21 +72,43 @@ class ScopeWeb(unittest.TestCase):
 
     def test_background_status_is_owner_only(self):
         import time
+        from threading import Event
+        started,release=Event(),Event()
         result={"created":1,"subject":"운영체제"}
+        def read(path,key,*,page_spec,progress):
+            progress("reading",10,20)
+            progress("inspecting",1,20) # must not go backwards
+            started.set()
+            if not release.wait(5): raise RuntimeError("test timed out")
+            return None,{"parsed_pages":23}
         with patch.object(scope_web,"run_direct_pdf",return_value=result), \
-             patch.object(scope_web,"read_full_pdf",return_value=(None,{"parsed_pages":23})):
-            response=self.client.post("/api/scope/direct?confirmed=true&background=true",
-                content=fixture_pdf(),headers={"Content-Type":"application/pdf"})
-            self.assertEqual(response.status_code,200,response.text)
-            job=response.json()["job_id"]
+             patch.object(scope_web,"read_full_pdf",side_effect=read):
+            try:
+                response=self.client.post("/api/scope/direct?confirmed=true&background=true",
+                    content=fixture_pdf(),headers={"Content-Type":"application/pdf"})
+                self.assertEqual(response.status_code,200,response.text)
+                job=response.json()["job_id"]
+                self.assertTrue(started.wait(3))
+                state=self.client.get("/api/scope/jobs/"+job).json()
+                self.assertEqual((state["state"],state["stage"],state["progress_percent"]),("running","reading",22))
+                original=self.who
+                self.who=Account("other","other_user",True)
+                self.assertEqual(self.client.get("/api/scope/jobs/"+job).status_code,404)
+                self.who=original
+            finally:
+                release.set()
             for _ in range(100):
                 state=self.client.get("/api/scope/jobs/"+job).json()
                 if state["state"]!="running": break
                 time.sleep(.01)
             self.assertEqual(state["state"],"ready")
+            self.assertEqual(state["progress_percent"],100)
             self.assertEqual(state["result"]["parsed_pages"],23)
-            self.who=Account("other","other_user",True)
-            self.assertEqual(self.client.get("/api/scope/jobs/"+job).status_code,404)
+
+    def test_progress_bounds(self):
+        self.assertEqual(scope_web.job_percentage("inspecting",0,0),0)
+        self.assertEqual(scope_web.job_percentage("generating",1,2),65)
+        self.assertEqual(scope_web.job_percentage("saving",100,100),99)
 
     def test_requires_explicit_consent(self):
         self.assertEqual(self.analyze(False).status_code,400)

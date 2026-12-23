@@ -172,6 +172,40 @@ class DBIntegration(unittest.TestCase):
                 self.assertEqual(counts["n"],1)
                 s=conn.execute("SELECT review_status FROM recallforge.questions WHERE question_id=%s",(qid,)).fetchone()
                 self.assertEqual(s["review_status"],"draft") # no global promotion
+            before=a.get("/api/dashboard").json()
+            self.assertEqual(before["stats"]["review_count"],1)
+            with db_connect() as conn:
+                cards_before=conn.execute("SELECT * FROM recallforge.review_cards WHERE collection=%s",(collection,)).fetchall()
+            rb=b.post("/api/stats/reset-accuracy",json={"confirmed":True})
+            self.assertEqual(rb.status_code,200,rb.text)
+            self.assertEqual(a.get("/api/dashboard").json()["stats"]["review_count"],1)
+            reset=a.post("/api/stats/reset-accuracy",json={"confirmed":True})
+            self.assertEqual(reset.status_code,200,reset.text)
+            after=a.get("/api/dashboard").json()
+            self.assertEqual(after["stats"]["review_count"],0)
+            self.assertIsNone(after["stats"]["accuracy"])
+            self.assertEqual(after["stats"]["subjects"][0]["review_count"],0)
+            for field in ("new","due_reviews","scheduled_future","next_scheduled_at_kst"):
+                self.assertEqual(before["stats"][field],after["stats"][field])
+            for field in ("history","activity","weak_questions"):
+                self.assertEqual(after[field],before[field])
+            self.assertEqual(a.post("/api/reviews",json=payload).json()["idempotent_replay"],True)
+            self.assertEqual(a.get("/api/dashboard").json()["stats"]["review_count"],0)
+            with db_connect() as conn:
+                self.assertEqual(conn.execute("SELECT * FROM recallforge.review_cards WHERE collection=%s",(collection,)).fetchall(),cards_before)
+                self.assertEqual(conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()["n"],1)
+            # Future genuine reviews start a new accuracy window; the old
+            # FSRS card is still used. Allow an early review only in this fixture.
+            from review_scheduler import record_review, fetch_question
+            with db_connect() as conn, patch.object(answer_evaluator,"call_json",return_value=(grade,{})):
+                row=fetch_question(conn,collection,corpus,qid)
+                evaluation=answer_evaluator.evaluate_answer("fake-client","fixture",row,"가속도",allow_draft=True)
+                next_review=record_review(conn,row,account.user_id,"study",evaluation,"good",uuid4(),early=True)
+                self.assertEqual(next_review["counts"]["correct_count"],2)
+            post=a.get("/api/dashboard").json()
+            self.assertEqual(post["stats"]["review_count"],1)
+            self.assertEqual(post["stats"]["accuracy"],1)
+            self.assertEqual(len(post["history"]),2)
             a.post("/api/auth/logout")
             self.assertEqual(a.get("/api/dashboard").status_code,401)
             self.assertEqual(client_for(owner).get("/api/dashboard").json()["stats"]["review_count"],1)

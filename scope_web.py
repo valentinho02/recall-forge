@@ -32,6 +32,20 @@ TTL = 30 * 60
 MAX_CACHED = 32
 
 
+# Estimated work share, not elapsed time. The counts within each phase
+# come from completed real work; 100 is reserved for committed results.
+PROGRESS_STAGES = {
+    "inspecting": (0, 5), "reading": (5, 40), "classifying": (40, 45),
+    "generating": (45, 85), "embedding": (85, 96), "saving": (96, 99),
+}
+
+
+def job_percentage(stage, done, total):
+    start,end=PROGRESS_STAGES.get(stage,(0,0))
+    fraction=max(0,min(1,done/total)) if total>0 else 0
+    return min(99,int(start+(end-start)*fraction))
+
+
 class GenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     scope_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -202,14 +216,20 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                         del jobs[jid]
                 while len(jobs)>=MAX_CACHED:
                     del jobs[min(jobs,key=lambda k:jobs[k]["expires"])]
-                jobs[job_id]={"owner":account.user_id,"state":"running","stage":"reading",
-                    "done":0,"total":0,"expires":monotonic()+TTL}
+                jobs[job_id]={"owner":account.user_id,"state":"running","stage":"inspecting",
+                    "done":0,"total":0,"progress_percent":0,"expires":monotonic()+TTL}
             def progress(stage,done,total):
-                update_job(job_id,stage=stage,done=done,total=total)
+                with jobs_lock:
+                    job=jobs[job_id]
+                    # No retrograde movement if an implementation reports
+                    # the same/earlier phase twice.
+                    percent=job_percentage(stage,done,total)
+                    if percent>=job["progress_percent"]:
+                        job.update(stage=stage,done=done,total=total,progress_percent=percent)
             def process():
                 try:
                     result=runner(destination,*args,progress=progress)
-                    update_job(job_id,state="ready",result=result,expires=monotonic()+TTL)
+                    update_job(job_id,state="ready",stage="complete",progress_percent=100,result=result,expires=monotonic()+TTL)
                 except HTTPException as exc:
                     update_job(job_id,state="error",message=str(exc.detail),expires=monotonic()+TTL)
                 except Exception:
@@ -221,7 +241,7 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                         paid_lock.release()
             Thread(target=process,daemon=True).start()
             handed_off=True
-            return {"job_id":job_id,"state":"running"}
+            return {"job_id":job_id,"state":"running","progress_percent":0}
         finally:
             if not handed_off:
                 try:

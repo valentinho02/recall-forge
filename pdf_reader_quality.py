@@ -94,7 +94,8 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
         # Inspect native glyphs before paying for parsing; force OCR where broken.
         risky = {}
         native_chars = 0
-        for n in numbers:
+        progress("inspecting",0,len(numbers))
+        for i,n in enumerate(numbers,1):
             try:
                 native = doc[n-1].get_text("text", sort=True)
             except Exception:
@@ -103,6 +104,7 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
             if native_chars > MAX_PDF_CHARS:
                 raise ValueError("문서의 텍스트가 너무 많습니다. 문서를 나눠 첨부하세요.")
             risky[n] = damaged(native)
+            progress("inspecting",i,len(numbers))
         groups = []
         for force in (False, True):
             selected = [n for n in numbers if risky[n] == force]
@@ -122,6 +124,6 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
                 if total > MAX_PDF_CHARS:
                     raise ValueError("문서의 인식 텍스트가 너무 많습니다. 문서를 나눠 첨부하세요.")
                 pages.append(Page(n,value, is_readable(value) and not damaged(value)))
-        progress("reading", len(numbers), len(numbers))
+            progress("reading", len(pages), len(numbers))
         return Document(path.name,doc.page_count,sorted(pages,key=lambda p:p.number)), {
             "parse_calls":calls,"ocr_pages":forced, "parsed_pages":len(numbers)}

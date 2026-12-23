@@ -347,10 +347,23 @@ CREATE TABLE IF NOT EXISTS recallforge.personal_question_decisions (
 )
 """
 
+# A statistical reset is a cutoff, not deletion or a change to the FSRS card.
+# Keep test/study mode and active corpus separate for each learner.
+CREATE_ACCURACY_RESETS = """
+CREATE TABLE IF NOT EXISTS recallforge.accuracy_resets (
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+    collection TEXT NOT NULL,
+    corpus_id TEXT NOT NULL,
+    reset_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY(user_id,mode,collection,corpus_id)
+)
+"""
+
 def init_review_tables(conn) -> None:
     for statement in (CREATE_USERS, CREATE_CARDS, CREATE_CARD_INDEX, CREATE_EVENTS, CREATE_EVENT_INDEX,
                       ADD_QUESTION_SCOPE, CREATE_WEAK_ASSIGNMENTS, CREATE_WEAK_ASSIGNMENT_INDEX,
-                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PHOTOS, CREATE_DISCARDS, CREATE_PERSONAL_MEMBERSHIPS, CREATE_PERSONAL_DECISIONS):
+                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PHOTOS, CREATE_DISCARDS, CREATE_PERSONAL_MEMBERSHIPS, CREATE_PERSONAL_DECISIONS, CREATE_ACCURACY_RESETS):
         conn.execute(statement)
 
 
@@ -634,6 +647,53 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     }
 
 
+def reset_accuracy(conn, collection: str, corpus: str, user: str, mode: str):
+    """Set only this learner's statistics cutoff, preserving every event/card."""
+    lock_corpus(conn, collection, corpus)
+    if not conn.execute("SELECT user_id FROM recallforge.review_users WHERE user_id=%s FOR UPDATE",
+                        (user,)).fetchone():
+        raise ValueError("사용자 계정이 없습니다.")
+    cutoff = now_utc()
+    conn.execute("""
+        INSERT INTO recallforge.accuracy_resets(user_id,mode,collection,corpus_id,reset_at)
+        VALUES (%s,%s,%s,%s,%s)
+        ON CONFLICT(user_id,mode,collection,corpus_id)
+        DO UPDATE SET reset_at=EXCLUDED.reset_at
+    """, (user,mode,collection,corpus,cutoff))
+    return cutoff
+
+
+def accuracy_rows(conn, collection: str, corpus: str, user: str, mode: str, rows: list[dict]):
+    """Return stat-only copies with post-reset counters for the exact playable
+    question versions. Historical counts and due dates remain unchanged."""
+    reset=conn.execute("""
+        SELECT reset_at FROM recallforge.accuracy_resets
+        WHERE user_id=%s AND mode=%s AND collection=%s AND corpus_id=%s
+    """,(user,mode,collection,corpus)).fetchone()
+    if not reset:
+        return rows,None
+    cutoff=reset["reset_at"]
+    recent=conn.execute("""
+        SELECT question_id,question_fingerprint,
+            COUNT(*) FILTER (WHERE verdict='correct') AS correct_count,
+            COUNT(*) FILTER (WHERE verdict='partial') AS partial_count,
+            COUNT(*) FILTER (WHERE verdict='incorrect') AS incorrect_count,
+            COUNT(*) FILTER (WHERE rating='again') AS again_count,
+            COUNT(*) FILTER (WHERE rating='hard') AS hard_count
+        FROM recallforge.review_events
+        WHERE user_id=%s AND mode=%s AND collection=%s AND corpus_id=%s
+          AND reviewed_at>= %s
+        GROUP BY question_id,question_fingerprint
+    """,(user,mode,collection,corpus,cutoff)).fetchall()
+    fields=("correct_count","partial_count","incorrect_count","again_count","hard_count")
+    by_version={(r["question_id"], r["question_fingerprint"]):r for r in recent}
+    filtered=[]
+    for row in rows:
+        counts=by_version.get((row["question_id"],row["fingerprint"]),{})
+        filtered.append({**row, **{k:counts.get(k,0) for k in fields}})
+    return filtered,cutoff
+
+
 def stats_for(rows: list[dict], at: datetime) -> dict:
     def summarize(group):
         correct = sum(r["correct_count"] for r in group)
@@ -829,8 +889,11 @@ def main() -> int:
                 rows = [row]
             else:
                 rows = read_cards(conn, args.collection, corpus, args.user, mode, args.subject)
+                if args.command == "stats":
+                    rows,cutoff=accuracy_rows(conn,args.collection,corpus,args.user,mode,rows)
         if args.command == "stats":
-            emit({"user": args.user, "mode": mode, **stats_for(rows, now_utc())})
+            emit({"user": args.user, "mode": mode, **stats_for(rows, now_utc()),
+                  "accuracy_reset_at_kst":local_time(cutoff)})
             return 0
         if args.command == "weak":
             emit({"user": args.user, "mode": mode, "weak_questions": weak_questions(rows, args.limit)})

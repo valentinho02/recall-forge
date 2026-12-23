@@ -181,7 +181,7 @@ def generate_cards(client, chunks, count, collection, corpus, model, refiner, ex
     groups, failures, calls = [], Counter(), 0
     quota=min(6,max(2,ceil(count/len(batches))+1)) if batches else 0
     for i,batch in enumerate(batches):
-        progress("generating",i,len(batches))
+        progress("generating",2*i,2*len(batches))
         by_id={c["chunk_id"]:c for c in batch}
         payload={"subject":batch[0]["subject"],"quota":quota,
                  "sources":[{"chunk_id":c["chunk_id"],"page":c["page"],"text":c["content"]} for c in batch]}
@@ -202,6 +202,7 @@ def generate_cards(client, chunks, count, collection, corpus, model, refiner, ex
                 failures["duplicate"]+=1
                 continue
             candidates.append(card)
+        progress("generating",2*i+1,2*len(batches))
         passed=[]
         if candidates:
             qa_payload={"items":[{"question_id":c["question_id"],"question":c["question_text"],
@@ -226,7 +227,7 @@ def generate_cards(client, chunks, count, collection, corpus, model, refiner, ex
         if not candidates:
             failures["no_grounded_candidate"]+=1
         groups.append(sorted(passed,key=lambda c:(c["difficulty"]!="easy",c["quality_score"]),reverse=True))
-    progress("generating",len(batches),len(batches))
+        progress("generating",2*i+2,2*len(batches))
     # Spread selection across the whole document, prefer meaningful harder questions.
     groups=[g for g in groups if g]
     cards=[]
@@ -242,6 +243,7 @@ def generate_cards(client, chunks, count, collection, corpus, model, refiner, ex
 
 def run_direct_pdf(client, document, *, db_connect, owner, mode, collection, corpus,
                    filename, subject="", count=10, progress=lambda *_:None):
+    progress("classifying",0,1)
     document_id, subject, chunks, warnings = prepare_document(
         document,owner,mode,collection,corpus,subject,count,filename)
     with db_connect() as conn:
@@ -262,12 +264,17 @@ def run_direct_pdf(client, document, *, db_connect, owner, mode, collection, cor
         chunk["subject"] = subject
     with db_connect() as conn:
         existing = visible_questions(conn,collection,corpus,owner,mode,subject)
+    progress("classifying",1,1)
     cards, failures, gen_calls = generate_cards(client,chunks,count,collection,corpus,model,refiner,existing,progress)
     calls += gen_calls
     # Store vectors for later same-document weak-concept retrieval, not global RAG.
     progress("embedding",0,len(chunks))
     vectors, usage = vectorize(client,[f"{subject}\n{c['content']}" for c in chunks],
-        UPSTAGE_PASSAGE,16,DIM,provider="upstage",print_progress=False)
+        UPSTAGE_PASSAGE,16,DIM,provider="upstage",print_progress=False,
+        progress=lambda done,total:progress("embedding",done,total))
+    progress("embedding",len(chunks),len(chunks))
+    save_total=len(chunks)+len(cards)+1
+    progress("saving",0,save_total)
     from pgvector import Vector
     from pgvector.psycopg import register_vector
     from psycopg.types.json import Jsonb
@@ -279,12 +286,14 @@ def run_direct_pdf(client, document, *, db_connect, owner, mode, collection, cor
         if old:
             return old
         register_vector(conn)
-        for c,v in zip(chunks,vectors):
+        for i,(c,v) in enumerate(zip(chunks,vectors),1):
             conn.execute(INSERT_SOURCE,(collection,corpus,c["chunk_id"],c["source"],subject,c["page"],
                 c["pages"],c["heading"],c["content"],UPSTAGE_PASSAGE,Vector(v),Jsonb(c["metadata"]),owner))
+            progress("saving",i,save_total)
         saved=[]
         existing = visible_questions(conn,collection,corpus,owner,mode,subject)
-        for card in cards:
+        for i,card in enumerate(cards,1):
+            progress("saving",len(chunks)+i-1,save_total)
             if any(c["fingerprint"]==card["fingerprint"] for c in existing) or near_duplicate(card,existing):
                 continue
             if not conn.execute(INSERT_CONCEPT,insert_params(card)).fetchone():
@@ -307,4 +316,5 @@ def run_direct_pdf(client, document, *, db_connect, owner, mode, collection, cor
         conn.execute("""INSERT INTO recallforge.personal_pdf_runs
             (document_id,user_id,mode,collection,corpus_id,report) VALUES (%s,%s,%s,%s,%s,%s)""",
             (document_id,owner,mode,collection,corpus,Jsonb(report)))
+    progress("saving",save_total,save_total)
     return report

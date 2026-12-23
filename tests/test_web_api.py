@@ -68,9 +68,25 @@ class WebAPI(unittest.TestCase):
              patch.object(api, "history", return_value=[]):
             r = self.client.get("/api/dashboard")
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["stats"], summary)
+        self.assertEqual(r.json()["stats"], {**summary, "accuracy_reset_at_kst": None})
         self.assertEqual(len(r.json()["activity"]), 7)
         self.assertEqual(r.json()["user"], "inho")
+
+    def test_accuracy_reset_requires_confirmation_and_uses_owner(self):
+        with patch.object(api,"reset_accuracy",return_value=now_utc()) as reset:
+            for bad in ({"confirmed":False},{"confirmed":True,"user_id":"other"},{"confirmed":"true"}):
+                self.assertEqual(self.client.post("/api/stats/reset-accuracy",json=bad).status_code,422)
+            reset.assert_not_called()
+            r=self.client.post("/api/stats/reset-accuracy",json={"confirmed":True})
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertTrue(r.json()["reset"])
+            reset.assert_called_once_with(self.conn,"study","corpus","inho","test")
+            self.user_upstage_client.assert_not_called()
+            api.grading_lock.acquire()
+            try:
+                self.assertEqual(self.client.post("/api/stats/reset-accuracy",json={"confirmed":True}).status_code,409)
+            finally:
+                api.grading_lock.release()
 
     def test_queue_answer_hidden(self):
         r = self.client.get("/api/queue")

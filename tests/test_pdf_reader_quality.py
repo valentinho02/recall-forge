@@ -20,7 +20,10 @@ class WholePdf(unittest.TestCase):
                         "content":{"text":p.get_text().strip() or "Recovered scan of memory organization."}}
                         for i,p in enumerate(piece)]}
             with patch("pdf_reader_quality.parse_layout",side_effect=parse) as mock:
-                doc,info=read_full_pdf(path,"key")
+                steps=[]
+                doc,info=read_full_pdf(path,"key",progress=lambda *step:steps.append(step))
+            self.assertEqual(steps[0],("inspecting",0,23))
+            self.assertEqual(steps[-1],("reading",23,23))
             self.assertEqual([p.number for p in doc.pages],list(range(1,24)))
             self.assertEqual(info["ocr_pages"],1)
             self.assertEqual(mock.call_count,4)
@@ -44,6 +47,8 @@ class WholePdf(unittest.TestCase):
             seen.extend(c["chunk_id"] for c in payload["sources"])
             return {"items":[]},{}
         with patch("personal_pdf.call_json",side_effect=call):
-            generate_cards(None,chunks,10,"study","corpus","gen","qa",[])
+            steps=[]
+            generate_cards(None,chunks,10,"study","corpus","gen","qa",[],lambda *step:steps.append(step))
+        self.assertEqual(steps[-1],("generating",2*len(list(batch_sources(chunks))),2*len(list(batch_sources(chunks)))))
         self.assertEqual(seen,[c["chunk_id"] for c in chunks])
         self.assertGreater(len(list(batch_sources(chunks))),1)

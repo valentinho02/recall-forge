@@ -2,7 +2,7 @@ const {chromium}=require("playwright");
 const http=require("http"),fs=require("fs"),path=require("path"),assert=require("assert");
 const root=path.resolve(__dirname,"../web");
 const T="t_"+"a".repeat(24);
-const stats={due_reviews:0,new:1,review_count:0,accuracy:null,available_questions:1,subjects:[{subject:"민법",available_questions:1,new:1,due_reviews:0}]};
+const stats={due_reviews:0,new:1,review_count:3,accuracy:2/3,available_questions:1,subjects:[{subject:"민법",available_questions:1,new:1,due_reviews:0,accuracy:2/3}]};
 const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효",question_text:"기간은 ____이다.",review_status:"draft",question_scope:"personal",evidence_pages:[15]};
 (async()=>{
   const server=http.createServer((req,res)=>{
@@ -18,14 +18,17 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
   try{
     browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
     page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
-    let generated=false, analyzed=false, queue=false, approved=false, direct=false, jobPoll=0, photo=false, discarded=false, photoGraded=false, errors=[];
+    let statsReset=false, generated=false, analyzed=false, queue=false, approved=false, direct=false, jobPoll=0, photo=false, discarded=false, photoGraded=false, errors=[];
     page.on("pageerror",e=>{errors.push(e.message);console.error("pageerror",e.message)});
     page.on("dialog",d=>d.accept());
     await page.route("**/api/**",async route=>{
       const request=route.request(),u=new URL(request.url());let data; console.log(request.method(),u.pathname);
       switch(u.pathname){
         case "/api/auth/me":data={username:"inho",api_key_saved:true};break;
-        case "/api/dashboard":data={mode:"study",stats,activity:[{count:0}],weak_questions:[],history:[]};break;
+        case "/api/dashboard":data={mode:"study",stats:statsReset?{...stats,review_count:0,accuracy:null,accuracy_reset_at_kst:"2026-12-23T15:00:00+09:00",subjects:stats.subjects.map(x=>({...x,accuracy:null}))}:stats,activity:[{day:"2026-12-23",count:3}],weak_questions:[],history:[]};break;
+        case "/api/stats/reset-accuracy":
+          assert.deepStrictEqual(request.postDataJSON(),{confirmed:true});statsReset=true;
+          data={reset:true,accuracy_reset_at_kst:"2026-12-23T15:00:00+09:00"};break;
         case "/api/scope/questions":data={questions:[...(generated?[{...question,personal_review_status:approved?"approved":null}]:[]),...(direct?[{...question,question_id:"q_pdf",subject:"운영체제",scope_topic:"가상 메모리",personal_review_status:"approved"}]:[])]};break;
         case "/api/personal":data={questions:generated?[{...question,personal_review_status:approved?"approved":null}]:[]};break;
         case "/api/personal/q_scope/preview":data={...question,question_version:"a".repeat(64),answer:"테스트 답",source:"fixture.pdf",evidence:"테스트 근거",source_ok:true};break;
@@ -40,7 +43,7 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
           assert.equal(u.searchParams.get("background"),"true");
           data={job_id:"fixture-job",state:"running"};break;
         case "/api/scope/jobs/fixture-job":
-          if(++jobPoll===1){data={state:"running",stage:"reading",done:10,total:23};break}
+          if(++jobPoll===1){data={state:"running",stage:"reading",done:10,total:23,progress_percent:20};break}
           direct=true;data={state:"ready",result:{subject:"운영체제",filename:"systems.pdf",requested:3,created:1,
             warnings:[],chat_calls:2,embedding_calls:1,parsed_pages:23,readable_pages:23}};break;
         case "/api/scope/analyze":
@@ -83,6 +86,11 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
       await route.fulfill({json:data});
     });
     await page.goto("http://127.0.0.1:"+port);
+    await page.evaluate(()=>location.hash="stats");
+    await page.getByRole("button",{name:"초기화",exact:true}).click();
+    await page.getByText("초기화 이후 0회",{exact:true}).waitFor();
+    assert(statsReset);
+    await page.locator("button[data-nav=home]:visible").click();
     await page.getByRole("button",{name:"문제 만들기",exact:true}).click();
     // Wait for initial history loading; setInputFiles can set disabled inputs,
     // unlike a human user, and a pending render would discard the selected file.
@@ -117,7 +125,10 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     await page.locator("#directCount").selectOption("3");
     await page.locator("#pdfConsent").check();
     await page.getByRole("button",{name:"PDF에서 자동 출제",exact:true}).click();
+    await page.locator('progress[value="20"]').waitFor();
+    await page.reload();
     await page.getByRole("heading",{name:"자동 출제 결과",exact:true}).waitFor();
+    await page.locator('progress[value="100"]').waitFor();
     await page.locator('[data-scope-quiz="q_pdf"]').first().waitFor();
     assert(direct);assert.deepStrictEqual(errors,[]);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
