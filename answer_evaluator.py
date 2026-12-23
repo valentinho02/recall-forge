@@ -39,7 +39,7 @@ VERDICTS = ("correct", "partial", "incorrect", "uncertain")
 QUESTION_ISSUES = ("none", "ambiguous", "source_conflict", "unsupported", "ocr", "other")
 MAX_ANSWER_LENGTH = 1000
 
-SYSTEM_PROMPT = """너는 변리사 시험 복습용 빈칸 문제의 엄격하고 공정한 의미 기반 채점자다.
+SYSTEM_PROMPT = """너는 다양한 과목의 시험 복습용 빈칸 문제의 엄격하고 공정한 의미 기반 채점자다.
 목표는 정답 문자열과 사용자의 철자가 일치하는지 보는 것이 아니라, 사용자가 해당 빈칸에
 필요한 핵심 지식을 실제로 알고 있는지 판단하는 것이다.
 
@@ -253,7 +253,7 @@ def evaluate_answer(client, model: str, row: dict, student_answer: str,
 def select_quiz_rows(conn, collection: str, corpus: str, subject: str | None,
                      allow_draft: bool, limit: int) -> list[dict]:
     filters = [
-        "q.collection=%s", "q.corpus_id=%s", eligible_sql("c"),
+        "q.collection=%s", "q.corpus_id=%s", "c.private_owner IS NULL", eligible_sql("c"),
         "q.review_status IN ('approved','draft')" if allow_draft else "q.review_status='approved'",
     ]
     args = [collection, corpus]

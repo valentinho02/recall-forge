@@ -357,6 +357,8 @@ def personal_decision(conn, row: dict, user: str, mode: str) -> str | None:
 
 
 def require_personal_membership(conn, row: dict, user: str, mode: str) -> None:
+    if row.get("private_owner") not in (None, user):
+        raise ValueError("이 사용자의 학습 자료가 아닙니다.")
     if row.get("question_scope") != "personal":
         raise ValueError("개인화 문항만 직접 검수할 수 있습니다.")
     if mode not in ("study", "test") or row["review_status"] not in ("draft", "approved"):
@@ -370,6 +372,8 @@ def require_personal_membership(conn, row: dict, user: str, mode: str) -> None:
 
 
 def check_question_access(conn, row: dict, user: str, mode: str) -> None:
+    if row.get("private_owner") is not None and (row["private_owner"] != user or row.get("question_scope") != "personal"):
+        raise ValueError("이 사용자의 학습 자료가 아닙니다.")
     if row.get("question_scope", "shared") == "shared":
         check_status(row, mode)
         return
@@ -404,6 +408,8 @@ LEFT JOIN recallforge.personal_question_decisions pd
                  WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
                  AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))"""]
     params = [user, mode, user, mode, collection, corpus, user, mode]
+    where.append("(c.private_owner IS NULL OR (c.private_owner=%s AND q.question_scope='personal'))")
+    params.append(user)
     if subject:
         where.append("q.subject=%s")
         params.append(subject)

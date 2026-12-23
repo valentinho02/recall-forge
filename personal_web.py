@@ -48,6 +48,7 @@ def make_router(*, require_account, settings, db_connect, active_corpus, read_ap
                 SELECT q.question_id,q.subject,q.question_text,q.review_status,
                        q.evidence_pages,d.decision AS personal_review_status
                 FROM recallforge.questions q
+                JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
                 LEFT JOIN recallforge.personal_question_decisions d
                   ON d.question_id=q.question_id AND d.question_fingerprint=q.fingerprint
                   AND d.collection=q.collection AND d.corpus_id=q.corpus_id
@@ -57,9 +58,10 @@ def make_router(*, require_account, settings, db_connect, active_corpus, read_ap
                   AND EXISTS(SELECT 1 FROM recallforge.personal_question_memberships m
                      WHERE m.user_id=%s AND m.mode=%s AND m.question_id=q.question_id
                        AND m.collection=q.collection AND m.corpus_id=q.corpus_id)
+                AND (c.private_owner IS NULL OR c.private_owner=%s)
                 ORDER BY (d.decision IS NULL AND q.review_status='draft') DESC, q.created_at DESC
                 LIMIT 100
-            """, (account.user_id,mode,collection,corpus,account.user_id,mode)).fetchall()
+            """, (account.user_id,mode,collection,corpus,account.user_id,mode,account.user_id)).fetchall()
             return {"questions": rows}
 
     @router.get("/api/personal/{qid}/preview")

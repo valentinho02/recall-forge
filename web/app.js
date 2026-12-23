@@ -16,7 +16,7 @@ let keyRejected=false, keyVerified=false, dashboardRequest=0, dashboardWarning="
 let account=null, authMode="login", topics=[], catalog=[], chosenSubject="", chosenTopics=new Set(),
   questionLimit=10, practice=false, topicLoaded=false, topicLoading=false, topicRequest=0, topicLoadError="", authError="";
 function showAccountUI(){ $("authScreen").hidden=!!account; $("appShell").hidden=!account; $("mobileNav").hidden=!account; }
-function resetAccount(){ keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
+function resetAccount(){ keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
 function authPage(){
  const register=authMode==="register";
  $("authScreen").innerHTML='<div class="auth-card"><div class="auth-brand"><span class="brand-mark">RF</span><strong>RecallForge</strong></div><h1>'+(register?"회원가입":"로그인")+'</h1><form id="authForm"><label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="32" minlength="3" autocapitalize="none" spellcheck="false"><label for="password">비밀번호</label><input id="password" type="password" name="password" autocomplete="'+(register?"new-password":"current-password")+'" required '+(register?'minlength="10"':'')+' maxlength="128">'+(register?'<p class="help">10자 이상 입력하세요.</p>':'')+notice(authError)+'<button class="primary auth-submit" '+(busy?"disabled":"")+' type="submit">'+(busy?"처리 중…":register?"가입하기":"로그인")+'</button></form><button class="text-link auth-switch" data-action="auth-switch">'+(register?"이미 계정이 있어요 · 로그인":"계정이 없나요? · 회원가입")+'</button></div>';
@@ -301,7 +301,7 @@ document.addEventListener("change",e=>{
 });
 document.addEventListener("submit",async e=>{
  e.preventDefault();if(busy)return;
- if(e.target.id==="pdfForm"){await analyzePdf();return;}
+ if(e.target.id==="pdfForm"){if(e.submitter?.id==="legacyScope")await analyzePdf();else await generateDirectPdf();return;}
  if(e.target.id==="authForm"){
    const username=$("username").value,password=$("password").value;$("password").value="";
    busy=true;authError="";render();
@@ -324,7 +324,7 @@ async function boot(){
  finally{loading=false;busy=false;render();if(account&&route()==="study"&&!session)loadTopics();if(account&&route()==="scope")loadScopeQuestions();if(account&&route()==="personal")loadPersonal()}
 }
 // PDF scope UI: never persists document, API key, or scope in browser storage.
-let scopeData=null, scopeSelected=new Set(), scopeResults=null, scopeQuestions=[],
+let scopeData=null, scopeSelected=new Set(), scopeResults=null, directResult=null, scopeQuestions=[],
     scopeLoaded=false, scopeNotice="", scopeTask="";
 async function loadScopeQuestions(){
  if(!account||busy||scopeLoaded)return;
@@ -343,8 +343,19 @@ function scopePage(){
  '<form id="pdfForm"><label class="answer-label" for="studyPdf">PDF 파일</label><input class="field" id="studyPdf" type="file" accept="application/pdf,.pdf" required '+(disabled?"disabled":"")+'>'+
  '<label class="answer-label" for="scopePages">PDF 페이지 범위</label><input class="field" id="scopePages" type="text" maxlength="100" placeholder="예: 15-16 또는 1-3,5" '+(disabled?"disabled":"")+'>'+
  '<p class="help">20MB 이하, 최대 10페이지. 비워 두면 10페이지 이하 문서 전체를 분석합니다.</p>'+
- '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>선택한 페이지의 텍스트를 Upstage로 전송하고 분석 비용(최대 4회 호출)이 발생하는 데 동의합니다.</span></label>'+
- '<div class="action-row"><button class="primary" type="submit" '+(disabled?"disabled":"")+'>범위 분석</button></div></form>'+status+'</article>';
+ '<p class="help">일반 PDF는 업로드한 내용 자체에서 출제합니다. 기존 변리사 자료집에서 관련 문제를 찾으려면 범위 분석을 선택하세요.</p>'+
+ '<label class="answer-label" for="directSubject">과목 (선택)</label><input class="field" id="directSubject" maxlength="50" placeholder="비워 두면 자동 분류 · 예: 시스템 프로그래밍" '+(disabled?"disabled":"")+'>'+
+ '<label class="answer-label" for="directCount">자동 출제 문제 수</label><select class="field" id="directCount" '+(disabled?"disabled":"")+'><option value="1">1개</option><option value="3">3개</option><option value="5" selected>5개</option></select>'+
+ '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>선택 범위의 텍스트를 Upstage로 전송하는 데 동의합니다. 자동 출제 시 개인 자료로 텍스트와 임베딩이 저장되며 Chat 최대 11회, 임베딩 최대 2회 비용이 발생할 수 있습니다.</span></label>'+
+ '<div class="action-row"><button class="primary" id="directGenerate" type="submit" '+(disabled?"disabled":"")+'>PDF에서 자동 출제</button><button class="secondary" id="legacyScope" type="submit" '+(disabled?"disabled":"")+'>범위 분석</button></div></form>'+status+'</article>';
+ if(directResult){
+   html+='<article class="card"><div class="card-header"><h2>자동 출제 결과</h2></div>'+
+     '<p><strong>'+esc(directResult.subject)+'</strong> · '+esc(directResult.filename)+'</p>'+
+     '<p>'+esc(directResult.created)+'개 문제 자동 검수 통과 및 복습 추가 (요청 '+esc(directResult.requested)+'개)'+(directResult.replayed?' · 기존 결과':'')+'</p>'+
+     directResult.warnings.map(w=>notice(w)).join("")+
+     '<p class="help">Chat '+esc(directResult.chat_calls)+'회 · 임베딩 '+esc(directResult.embedding_calls)+'회</p>'+
+     '<a class="text-link" href="#study">오늘의 복습으로 이동</a></article>';
+ }
  if(scopeData){
    const ts=scopeData.topics;
    html+='<article class="card study-picker"><div class="card-header"><h2>출제할 주제</h2><span class="light-pill">'+ts.length+'개</span></div>'+
@@ -377,11 +388,26 @@ async function analyzePdf(){
  const file=$("studyPdf").files[0],pages=$("scopePages").value.trim();
  if(!file||!$("pdfConsent").checked)return;
  if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
- busy=true;scopeTask="학습 범위 분석 중…";scopeNotice="";scopeData=null;scopeSelected.clear();scopeResults=null;render();
+ busy=true;scopeTask="학습 범위 분석 중…";scopeNotice="";directResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;render();
  try{
    const params=new URLSearchParams({pages,confirmed:"true"});
    scopeData=await api("scope/analyze?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
    scopeNotice="범위 분석 완료 · "+scopeData.api_calls+"회 호출";
+ }catch(e){scopeNotice=e.message}
+ finally{busy=false;scopeTask="";render()}
+}
+async function generateDirectPdf(){
+ const file=$("studyPdf").files[0],pages=$("scopePages").value.trim();
+ const subject=$("directSubject").value.trim(),count=$("directCount").value;
+ if(!file||!$("pdfConsent").checked||busy)return;
+ if(file.size>20*1024*1024){scopeNotice="PDF는 20MB 이하로 선택하세요.";render();return;}
+ busy=true;scopeTask="PDF 읽기 · 문제 생성 · 자동 검수 중…";scopeNotice="";scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;render();
+ try{
+   const params=new URLSearchParams({pages,subject,count,filename:file.name,confirmed:"true"});
+   directResult=await api("scope/direct?"+params,{method:"POST",headers:{"Content-Type":"application/pdf"},body:file});
+   scopeNotice="자동 출제 완료";personalLoaded=false;topicLoaded=false;
+   scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true;
+   await refresh();
  }catch(e){scopeNotice=e.message}
  finally{busy=false;scopeTask="";render()}
 }
@@ -403,7 +429,7 @@ async function generateScope(){
 let personalQuestions=[],personalPreview=null,personalLoaded=false,personalNotice="",weakResult=null;
 function personalStatus(q){
  if(q.personal_review_status==="rejected")return "학습 제외";
- if(q.personal_review_status==="approved")return "내가 승인함";
+ if(q.personal_review_status==="approved")return "승인됨";
  return q.review_status==="approved"?"승인됨":"검수 필요";
 }
 function canPlay(q){

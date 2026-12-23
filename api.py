@@ -341,15 +341,16 @@ def subject_catalog(conn, collection, corpus, user, mode, cards, at):
                count(*) FILTER (WHERE {eligible_sql()}) AS eligible_chunks,
                count(*) FILTER (WHERE needs_review) AS review_chunks
         FROM recallforge.study_chunks
-        WHERE collection=%s AND corpus_id=%s
+        WHERE collection=%s AND corpus_id=%s AND (private_owner IS NULL OR private_owner=%s)
         GROUP BY subject ORDER BY subject
-    """, (collection, corpus)).fetchall()
+    """, (collection, corpus, user)).fetchall()
     inventory = conn.execute("""
         SELECT q.subject, count(*) AS generated,
                count(*) FILTER (WHERE q.question_scope='shared' AND q.review_status='draft') AS shared_drafts,
                count(*) FILTER (WHERE q.question_scope='personal' AND q.review_status='draft'
                     AND pd.decision IS DISTINCT FROM 'approved') AS personal_drafts
         FROM recallforge.questions q
+        JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
         LEFT JOIN recallforge.personal_question_decisions pd
           ON pd.question_id=q.question_id AND pd.question_fingerprint=q.fingerprint
           AND pd.collection=q.collection AND pd.corpus_id=q.corpus_id
@@ -360,8 +361,9 @@ def subject_catalog(conn, collection, corpus, user, mode, cards, at):
             AND EXISTS (SELECT 1 FROM recallforge.personal_question_memberships a
               WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
               AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))
+          AND (c.private_owner IS NULL OR (c.private_owner=%s AND q.question_scope='personal'))
         GROUP BY q.subject
-    """, (user, mode, collection, corpus, user, mode)).fetchall()
+    """, (user, mode, collection, corpus, user, mode, user)).fetchall()
     sources = {r["subject"]: r for r in source_rows}
     generated = {r["subject"]: r for r in inventory}
     available = defaultdict(lambda: {"total": 0, "due": 0, "new": 0, "future": 0})

@@ -21,6 +21,7 @@ from scope_analyzer import SUBJECTS, extract_pdf, make_batches, analyze_scope
 from query_rewriter import build_retrieval_plan
 from rag_question_generator import select_topics, run_generation, list_assignments
 from question_refiner import model_from_env
+from personal_pdf import run_direct_pdf, MAX_QUESTIONS, PDFInputError
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 10
@@ -126,11 +127,22 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                 "topics": [{k: t[k] for k in ("topic_id", "subject", "topic", "keywords", "pages")}
                            for t in scope["topics"]]}
 
-    @router.post("/api/scope/analyze")
-    async def analyze(request: Request, pages: str = Query(default="", max_length=100),
-                      confirmed: bool = Query(default=False),
-                      account: Account = Depends(require_account)):
-        _, collection = config()
+    def direct_file(path, pages, account, collection, mode, filename, subject, count):
+        with service_errors():
+            corpus, key = context(account, collection)
+            try:
+                document = extract_pdf(path, page_spec=pages or None, max_pages=MAX_PAGES)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            with user_upstage_client(key) as client:
+                try:
+                    return run_direct_pdf(client, document, db_connect=db_connect,
+                        owner=account.user_id, mode=mode, collection=collection, corpus=corpus,
+                        filename=filename, subject=subject, count=count)
+                except PDFInputError as exc:
+                    raise HTTPException(422, str(exc)) from None
+
+    async def upload(request, account, confirmed, runner, *args):
         if not confirmed:
             raise HTTPException(400, "PDF 전송 및 API 비용에 동의해야 합니다.")
         if not account.key_saved:
@@ -158,7 +170,25 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                         handle.write(chunk)
                 if not total:
                     raise HTTPException(422, "빈 PDF입니다.")
-                return await run_in_threadpool(analyze_file, destination, pages, account, collection)
+                return await run_in_threadpool(runner, destination, *args)
+
+    @router.post("/api/scope/analyze")
+    async def analyze(request: Request, pages: str = Query(default="", max_length=100),
+                      confirmed: bool = Query(default=False),
+                      account: Account = Depends(require_account)):
+        _, collection = config()
+        return await upload(request, account, confirmed, analyze_file, pages, account, collection)
+
+    @router.post("/api/scope/direct")
+    async def direct(request: Request, pages: str = Query(default="", max_length=100),
+                     filename: str = Query(default="학습자료.pdf", max_length=150),
+                     subject: str = Query(default="", max_length=50),
+                     count: int = Query(default=5, ge=1, le=MAX_QUESTIONS),
+                     confirmed: bool = Query(default=False),
+                     account: Account = Depends(require_account)):
+        mode, collection = config()
+        return await upload(request, account, confirmed, direct_file, pages, account,
+                            collection, mode, filename, subject, count)
 
     @router.get("/api/scope/questions")
     def questions(account: Account = Depends(require_account)):

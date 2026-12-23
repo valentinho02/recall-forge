@@ -81,7 +81,7 @@ INSERT INTO recallforge.questions(
 ON CONFLICT DO NOTHING RETURNING question_id
 """
 
-SYSTEM_PROMPT = """너는 변리사 시험의 취약 개념 복습 문항을 설계하는 전문 출제 보조자다.
+SYSTEM_PROMPT = """너는 다양한 과목의 취약 개념 복습 문항을 설계하는 전문 출제 보조자다.
 목표는 학생이 헷갈린 동일한 핵심 지식을 다른 유의미한 단서로 다시 회상하게 만드는 것이다.
 기존 문항을 단순 복사하거나 빈칸 위치만 기계적으로 이동시키는 것이 목표가 아니다.
 
@@ -251,7 +251,7 @@ def choose_targets(conn, collection: str, corpus: str, user: str, mode: str,
 def anchor_source(parent: dict) -> dict:
     fields = ("chunk_id", "source", "subject", "page", "pages", "heading", "content",
               "metadata", "needs_review", "eligible_for_auto_quiz")
-    return {**{k: parent[k] for k in fields}, "anchor": True, "similarity": None}
+    return {**{k: parent[k] for k in fields}, "private_owner": parent.get("private_owner"), "anchor": True, "similarity": None}
 
 
 def merge_sources(parent: dict, results: list[dict], top_k: int) -> list[dict]:
@@ -265,6 +265,10 @@ def merge_sources(parent: dict, results: list[dict], top_k: int) -> list[dict]:
         if len(out) >= top_k:
             break
         if row["chunk_id"] in seen or row["subject"] != parent["subject"]:
+            continue
+        if row.get("private_owner") != parent.get("private_owner"):
+            continue
+        if parent.get("private_owner") and row["metadata"].get("private_document_id") != parent["metadata"].get("private_document_id"):
             continue
         similarity = row.get("similarity")
         if similarity is None or not math.isfinite(float(similarity)):
@@ -294,7 +298,9 @@ def retrieve_sources(collection: str, corpus: str, parent: dict, top_k: int, *, 
         lock_corpus(conn, collection, corpus)
         register_vector(conn)
         results = search_chunks(conn, collection, vector, subject=parent["subject"],
-                                top_k=min(top_k + 5, 20), eligible_only=True)
+                                top_k=min(top_k + 5, 20), eligible_only=True,
+                                private_owner=parent.get("private_owner"),
+                                private_document_id=parent["metadata"].get("private_document_id") if parent.get("private_owner") else None)
     return merge_sources(parent, results, top_k)
 
 
@@ -306,13 +312,14 @@ def visible_questions(conn, collection: str, corpus: str, user: str, mode: str,
         SELECT q.question_id,q.chunk_id,q.question_text,q.answer,q.evidence,q.fingerprint,
                q.question_scope,q.review_status
         FROM recallforge.questions q
-        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND
+        JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND (c.private_owner IS NULL OR c.private_owner=%s) AND
           (q.question_scope='shared' OR EXISTS (
             SELECT 1 FROM recallforge.personal_question_memberships a
             WHERE a.question_id=q.question_id AND a.user_id=%s AND a.mode=%s
             AND a.collection=q.collection AND a.corpus_id=q.corpus_id))
         ORDER BY q.question_id
-    """, (collection, corpus, subject, user, mode)).fetchall()
+    """, (collection, corpus, subject, user, user, mode)).fetchall()
 
 
 def close_duplicate(candidate: dict, existing: list[dict]) -> str | None:
@@ -406,7 +413,7 @@ def retrieval_audit(sources: list[dict]) -> list[dict]:
 def source_current(conn, card: dict) -> dict:
     row = conn.execute("""
         SELECT chunk_id,subject,source,page,pages,heading,content,metadata,
-               needs_review,eligible_for_auto_quiz
+               needs_review,eligible_for_auto_quiz,private_owner
         FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND chunk_id=%s FOR SHARE
     """, (card["collection"],card["corpus_id"],card["chunk_id"])).fetchone()
     if not row or preflight({**row, **card}) is not None:
@@ -438,7 +445,9 @@ def save_result(conn, user: str, mode: str, parent: dict, sources: list[dict],
     outcome, reason, assigned_id = result["outcome"], result["reason"], None
     candidate = result["candidate"]
     if candidate is not None:
-        source_current(conn, candidate)
+        source = source_current(conn, candidate)
+        if source.get("private_owner") != current.get("private_owner") or (source.get("private_owner") and (source["private_owner"] != user or source["metadata"].get("private_document_id") != current["metadata"].get("private_document_id"))):
+            raise RuntimeError("개인 출제 원문 접근 불가")
         duplicate = close_duplicate(candidate, visible_questions(conn,parent["collection"],parent["corpus_id"],
                                                                  user,mode,parent["subject"]))
         if duplicate:
@@ -458,7 +467,7 @@ def save_result(conn, user: str, mode: str, parent: dict, sources: list[dict],
                 """, (candidate["collection"],candidate["corpus_id"],candidate["fingerprint"])).fetchone()
                 if existing and existing["question_scope"]=="personal" and existing["review_status"] in ("draft","approved"):
                     reused = fetch_question(conn,candidate["collection"],candidate["corpus_id"],existing["question_id"])
-                    if preflight(reused) is None:
+                    if reused.get("private_owner") == current.get("private_owner") and preflight(reused) is None:
                         assigned_id, outcome = reused["question_id"], "reused"
                     else:
                         outcome, reason = "blocked", "existing_personal_source_invalid"
@@ -471,6 +480,12 @@ def save_result(conn, user: str, mode: str, parent: dict, sources: list[dict],
                     ) VALUES (%s,%s,%s,%s,%s,%s,%s)
                 """,(user,mode,assigned_id,parent["question_id"],parent["fingerprint"],
                        parent["collection"],parent["corpus_id"]))
+    if assigned_id and current.get("private_owner") == user:
+        approved = fetch_question(conn, parent["collection"], parent["corpus_id"], assigned_id)
+        conn.execute("""INSERT INTO recallforge.personal_question_decisions
+            (user_id,mode,question_id,question_fingerprint,collection,corpus_id,decision)
+            VALUES (%s,%s,%s,%s,%s,%s,'approved') ON CONFLICT DO NOTHING""",
+            (user,mode,assigned_id,approved["fingerprint"],parent["collection"],parent["corpus_id"]))
     conn.execute("""
         INSERT INTO recallforge.weak_generation_attempts(
             user_id,mode,collection,corpus_id,parent_question_id,parent_fingerprint,trigger_count,

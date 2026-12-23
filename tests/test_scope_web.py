@@ -54,6 +54,21 @@ class ScopeWeb(unittest.TestCase):
         return self.client.post("/api/scope/generate",json={"scope_id":sid,"topic_ids":[TID],
                                  "confirmed":True,"allow_partial":True,**opts})
 
+    def test_direct_pdf_any_subject_uses_owner_key_and_requires_consent(self):
+        args={"pages":"1","subject":"운영체제","count":"3","filename":"systems.pdf"}
+        with patch.object(scope_web,"run_direct_pdf",return_value={"created":1,"subject":"운영체제"}) as direct:
+            def request(confirmed):
+                return self.client.post("/api/scope/direct",params={**args,"confirmed":confirmed},
+                    content=fixture_pdf(),headers={"Content-Type":"application/pdf"})
+            self.assertEqual(request("false").status_code,400)
+            direct.assert_not_called()
+            r=request("true")
+            self.assertEqual(r.status_code,200,r.text)
+            self.user_upstage_client.assert_called_once_with("owner-key")
+            self.assertEqual(direct.call_args.kwargs["owner"],self.who.user_id)
+            self.assertEqual(direct.call_args.kwargs["subject"],"운영체제")
+            self.assertEqual(direct.call_args.kwargs["count"],3)
+
     def test_requires_explicit_consent(self):
         self.assertEqual(self.analyze(False).status_code,400)
         self.analyze_scope.assert_not_called()

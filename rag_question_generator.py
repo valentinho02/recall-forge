@@ -290,7 +290,7 @@ def retrieve(client, collection: str, corpus: str, topics: list[dict], *,
     with db_connect() as conn:
         lock_corpus(conn,collection,corpus)
         rows=conn.execute(f"""SELECT subject,count(*) AS n FROM recallforge.study_chunks
-            WHERE collection=%s AND corpus_id=%s AND {eligible_sql()}
+            WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL AND {eligible_sql()}
             GROUP BY subject""",(collection,corpus)).fetchall()
     eligible={r["subject"] for r in rows if r["n"]>0}
     selected=[t for t in topics if t["subject"] in eligible]
@@ -321,12 +321,13 @@ def visible_questions(conn,collection,corpus,user,mode,subject):
     return conn.execute("""SELECT q.question_id,q.chunk_id,q.question_text,q.answer,q.evidence,
             q.fingerprint,q.question_scope,q.review_status
         FROM recallforge.questions q
-        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s
+        JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND (c.private_owner IS NULL OR c.private_owner=%s)
           AND (q.question_scope='shared' OR EXISTS (
               SELECT 1 FROM recallforge.personal_question_memberships a
               WHERE a.question_id=q.question_id AND a.collection=q.collection AND
                     a.corpus_id=q.corpus_id AND a.user_id=%s AND a.mode=%s))
-        ORDER BY q.question_id""",(collection,corpus,subject,user,mode)).fetchall()
+        ORDER BY q.question_id""",(collection,corpus,subject,user,user,mode)).fetchall()
 
 
 def near_duplicate(card: dict, existing: list[dict]) -> str|None:
@@ -422,7 +423,7 @@ def save_result(conn,user,mode,collection,corpus,topic,key,result,sources,model,
     if card:
         source=conn.execute("""SELECT chunk_id,subject,source,page,pages,heading,content,metadata,
                   needs_review,eligible_for_auto_quiz FROM recallforge.study_chunks
-                  WHERE collection=%s AND corpus_id=%s AND chunk_id=%s FOR SHARE""",
+                  WHERE collection=%s AND corpus_id=%s AND chunk_id=%s AND private_owner IS NULL FOR SHARE""",
                   (collection,corpus,card["chunk_id"])).fetchone()
         if (not source or source["subject"]!=card["subject"] or hash_text(source["content"])!=result["source_hash"]
                 or preflight({**source,**card}) is not None):
@@ -442,7 +443,7 @@ def save_result(conn,user,mode,collection,corpus,topic,key,result,sources,model,
                 if existing and existing["review_status"] in {"draft","approved"} and not (
                         mode == "study" and existing["review_status"] == "draft" and existing["question_scope"] == "shared"):
                     row=fetch_question(conn,collection,corpus,existing["question_id"],lock=True)
-                    if row["subject"]==topic["subject"] and preflight(row) is None:
+                    if row.get("private_owner") is None and row["subject"]==topic["subject"] and preflight(row) is None:
                         assigned=existing["question_id"];outcome="reused";reason="exact_fingerprint_reused"
                     else:
                         outcome,reason="blocked","existing_source_invalid"
@@ -520,7 +521,9 @@ def list_assignments(conn,collection,corpus,user,mode,limit):
         LEFT JOIN recallforge.personal_question_decisions d
             ON d.user_id=a.user_id AND d.mode=a.mode AND d.question_id=q.question_id
             AND d.question_fingerprint=q.fingerprint AND d.collection=q.collection AND d.corpus_id=q.corpus_id
+        JOIN recallforge.study_chunks c ON c.collection=q.collection AND c.corpus_id=q.corpus_id AND c.chunk_id=q.chunk_id
         WHERE a.collection=%s AND a.corpus_id=%s AND a.user_id=%s AND a.mode=%s
+          AND (c.private_owner IS NULL OR c.private_owner=a.user_id)
         ORDER BY a.created_at DESC,q.question_id LIMIT %s""",
         (collection,corpus,user,mode,limit)).fetchall()
 

@@ -18,7 +18,7 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
   try{
     browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
     page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
-    let generated=false, analyzed=false, queue=false, approved=false, errors=[];
+    let generated=false, analyzed=false, queue=false, approved=false, direct=false, errors=[];
     page.on("pageerror",e=>{errors.push(e.message);console.error("pageerror",e.message)});
     page.on("dialog",d=>d.accept());
     await page.route("**/api/**",async route=>{
@@ -26,13 +26,18 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
       switch(u.pathname){
         case "/api/auth/me":data={username:"inho",api_key_saved:true};break;
         case "/api/dashboard":data={mode:"study",stats,activity:[{count:0}],weak_questions:[],history:[]};break;
-        case "/api/scope/questions":data={questions:generated?[{...question,personal_review_status:approved?"approved":null}]:[]};break;
+        case "/api/scope/questions":data={questions:[...(generated?[{...question,personal_review_status:approved?"approved":null}]:[]),...(direct?[{...question,question_id:"q_pdf",subject:"운영체제",scope_topic:"가상 메모리",personal_review_status:"approved"}]:[])]};break;
         case "/api/personal":data={questions:generated?[{...question,personal_review_status:approved?"approved":null}]:[]};break;
         case "/api/personal/q_scope/preview":data={...question,question_version:"a".repeat(64),answer:"테스트 답",source:"fixture.pdf",evidence:"테스트 근거",source_ok:true};break;
         case "/api/personal/q_scope/decision":
           assert.equal(request.postDataJSON().decision,"approved");
           assert.equal(request.postDataJSON().question_version,"a".repeat(64));
           approved=true;data={question_id:"q_scope",decision:"approved"};break;
+        case "/api/scope/direct":
+          assert.equal(request.headers()["content-type"],"application/pdf");
+          assert.equal(u.searchParams.get("subject"),"운영체제");
+          assert.equal(u.searchParams.get("count"),"3");
+          direct=true;data={subject:"운영체제",filename:"systems.pdf",requested:3,created:1,warnings:[],chat_calls:2,embedding_calls:1};break;
         case "/api/scope/analyze":
           assert.equal(request.headers()["content-type"],"application/pdf");
           assert.equal(u.searchParams.get("pages"),"15-16");
@@ -78,6 +83,17 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     assert(approved);
     await page.locator(".question").waitFor(); assert((await page.locator(".question").textContent()).includes("기간은"));
     assert(queue);assert.deepStrictEqual(errors,[]);
-    console.log("Mobile browser flow: PDF + scope confirmation + generation + exact quiz OK");
+    await page.getByRole("button",{name:"문제 만들기",exact:true}).click();
+    await page.waitForFunction(()=>{const el=document.getElementById("studyPdf");return el&&!el.disabled});
+    await page.locator("#studyPdf").setInputFiles({name:"systems.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
+    await page.locator("#directSubject").fill("운영체제");
+    await page.locator("#directCount").selectOption("3");
+    await page.locator("#pdfConsent").check();
+    await page.getByRole("button",{name:"PDF에서 자동 출제",exact:true}).click();
+    await page.getByRole("heading",{name:"자동 출제 결과",exact:true}).waitFor();
+    await page.locator('[data-scope-quiz="q_pdf"]').first().waitFor();
+    assert(direct);assert.deepStrictEqual(errors,[]);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    console.log("Mobile browser flow: legacy scope + private PDF automatic generation and approval OK");
   }catch(e){if(page)console.error("Screen:",(await page.locator("body").innerText()).slice(0,2500));throw e}finally{if(browser)await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

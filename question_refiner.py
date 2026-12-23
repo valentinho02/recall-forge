@@ -50,7 +50,7 @@ SNAPSHOT_FIELDS = (
 )
 SELECT_QUESTION = """
 SELECT q.*, c.source, c.page, c.pages, c.heading, c.content, c.metadata,
-       c.needs_review, c.eligible_for_auto_quiz
+       c.needs_review, c.eligible_for_auto_quiz, c.private_owner
 FROM recallforge.questions q
 JOIN recallforge.study_chunks c ON
     c.collection=q.collection AND c.corpus_id=q.corpus_id AND c.chunk_id=q.chunk_id
@@ -81,7 +81,7 @@ CREATE INDEX IF NOT EXISTS refinements_collection_idx
 ON recallforge.question_refinements(collection,corpus_id,status,revision_id)
 """
 
-SYSTEM_PROMPT = """너는 변리사 시험 학습용 빈칸 카드의 엄격한 품질 평가자(Judge)이자 편집자다.
+SYSTEM_PROMPT = """너는 다양한 과목의 시험 학습용 빈칸 카드의 엄격한 품질 평가자(Judge)이자 편집자다.
 목표는 단순히 높은 점수를 주거나 문장을 예쁘게 바꾸는 것이 아니라, 기존 문항과 동일한
 핵심 개념을 정확하고 반복 학습하기 쉽게 개선하는 것이다.
 
@@ -345,7 +345,7 @@ def lock_corpus(conn, collection: str, corpus: str) -> None:
 def select_drafts(conn, collection: str, corpus: str, model: str,
                   subject: str | None, question_id: str | None, limit: int) -> list[dict]:
     clauses = [
-        "q.collection=%s", "q.corpus_id=%s", "q.review_status='draft'",
+        "q.collection=%s", "q.corpus_id=%s", "q.review_status='draft'", "c.private_owner IS NULL",
         eligible_sql("c"),
         """NOT EXISTS (SELECT 1 FROM recallforge.question_refinements r
            WHERE r.question_id=q.question_id AND r.model=%s AND r.prompt_version=%s)""",

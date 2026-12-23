@@ -397,7 +397,7 @@ def valid_candidate(chunk: dict, ranges: list[EvidenceRange], item: dict,
     # (A normal science formula written with a pipe separator may be skipped.)
     if "|" in original or LEGACY_TABLE.search(original):
         raise CandidateError("ambiguous_table")
-    if chunk["subject"] in {"물리","화학","생물","지구과학"} and not formula_text_safe(evidence_display):
+    if (chunk.get("private_owner") is not None or chunk["subject"] in {"물리","화학","생물","지구과학"}) and not formula_text_safe(evidence_display):
         raise CandidateError("unsafe_science_notation")
     # A dangling reference to a regulation cannot be answered independently.
     # A named provision must occur before the reference within the evidence.
@@ -418,7 +418,7 @@ def valid_candidate(chunk: dict, ranges: list[EvidenceRange], item: dict,
     for m in re.finditer(r"\\[A-Za-z]+",evidence_display):
         if (m.start()<x<m.end()) or (m.start()<y<m.end()):
             raise CandidateError("split_latex_command")
-    if chunk["subject"] in {"물리","화학","생물","지구과학"}:
+    if (chunk.get("private_owner") is not None or chunk["subject"] in {"물리","화학","생물","지구과학"}):
         for a0,b0 in latex_spans(evidence_display):
             if a0 < y and x < b0 and not (x <= a0 and b0 <= y):
                 raise CandidateError("split_latex_expression")
@@ -447,6 +447,8 @@ def valid_candidate(chunk: dict, ranges: list[EvidenceRange], item: dict,
     assert chunk["content"][start:end]==original
     # No cross-corpus duplicate question even when adjacent chunks overlap.
     fingerprint=hash_text(chunk["subject"],compact(question),compact(answer))
+    if chunk.get("private_owner") is not None:
+        fingerprint=hash_text("private-pdf-v1",chunk["private_owner"],chunk["metadata"]["private_document_id"],fingerprint)
     return {
         "question_id":"q_"+hash_text(collection,corpus,fingerprint)[:24],
         "collection":collection,"corpus_id":corpus,"chunk_id":chunk["chunk_id"],
@@ -506,7 +508,7 @@ def select_chunks(conn,collection: str,corpus: str,model: str,subject: str|None,
     # Exact source coverage, active snapshot and eligible flags only.
     params=[model,PROMPT_VERSION,collection,corpus,per_chunk]
     clauses=[
-        "c.collection=%s","c.corpus_id=%s",
+        "c.collection=%s","c.corpus_id=%s","c.private_owner IS NULL",
         eligible_sql("c"),
         "COALESCE(q.n,0)<%s",
     ]
@@ -575,7 +577,7 @@ def save_questions(conn,collection,corpus,chunk_id,model,requested,valid,per_chu
     c=conn.execute("""
         SELECT chunk_id,subject,source,page,pages,heading,content,metadata,eligible_for_auto_quiz,needs_review
         FROM recallforge.study_chunks
-        WHERE collection=%s AND corpus_id=%s AND chunk_id=%s FOR UPDATE
+        WHERE collection=%s AND corpus_id=%s AND chunk_id=%s AND private_owner IS NULL FOR UPDATE
     """,(collection,corpus,chunk_id)).fetchone()
     if not c or not candidate_ranges(c):
         raise RuntimeError("생성 중 청크 검토 상태가 변경되었습니다. 저장하지 않습니다.")
@@ -672,7 +674,7 @@ def generate(args) -> dict:
 
 
 def list_questions(conn,collection:str,corpus:str,subject:str|None,status:str,limit:int):
-    filters=["q.collection=%s","q.corpus_id=%s"]
+    filters=["q.collection=%s","q.corpus_id=%s","s.private_owner IS NULL"]
     params=[collection,corpus]
     if subject:
         filters.append("q.subject=%s");params.append(subject)
@@ -698,7 +700,8 @@ def question_stats(conn,collection:str,corpus:str)->dict:
                count(*) FILTER(WHERE review_status='draft') AS drafts,
                count(*) FILTER(WHERE review_status='approved') AS approved,
                count(*) FILTER(WHERE review_status='rejected') AS rejected
-        FROM recallforge.questions WHERE collection=%s AND corpus_id=%s
+        FROM recallforge.questions q WHERE collection=%s AND corpus_id=%s
+        AND NOT EXISTS (SELECT 1 FROM recallforge.study_chunks c WHERE c.collection=q.collection AND c.corpus_id=q.corpus_id AND c.chunk_id=q.chunk_id AND c.private_owner IS NOT NULL)
         GROUP BY subject ORDER BY subject
     """,(collection,corpus)).fetchall()
     return {"collection":collection,"active_corpus":corpus,
