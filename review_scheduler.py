@@ -132,11 +132,36 @@ CREATE_SCOPE_ASSIGNMENT_INDEX = """
 CREATE INDEX IF NOT EXISTS scope_assignments_user_idx
 ON recallforge.scope_question_assignments(user_id,mode,collection,corpus_id,question_id)
 """
+CREATE_PHOTOS = """
+CREATE TABLE IF NOT EXISTS recallforge.photo_questions (
+    question_id TEXT PRIMARY KEY REFERENCES recallforge.questions(question_id),
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+    collection TEXT NOT NULL, corpus_id TEXT NOT NULL,
+    mime TEXT NOT NULL CHECK(mime IN ('image/jpeg','image/png','image/webp')),
+    original_bytes BYTEA NOT NULL CHECK(octet_length(original_bytes) BETWEEN 1 AND 8388608),
+    sha256 TEXT NOT NULL, has_reference BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)
+"""
+CREATE_DISCARDS = """
+CREATE TABLE IF NOT EXISTS recallforge.question_discards (
+    user_id TEXT NOT NULL REFERENCES recallforge.review_users(user_id),
+    mode TEXT NOT NULL CHECK(mode IN ('study','test')),
+    question_id TEXT NOT NULL REFERENCES recallforge.questions(question_id),
+    collection TEXT NOT NULL, corpus_id TEXT NOT NULL,
+    question_fingerprint TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY(user_id,mode,question_id)
+)
+"""
 CREATE_PERSONAL_MEMBERSHIPS = """
 CREATE OR REPLACE VIEW recallforge.personal_question_memberships AS
 SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.weak_question_assignments
 UNION
 SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.scope_question_assignments
+UNION
+SELECT user_id,mode,question_id,collection,corpus_id FROM recallforge.photo_questions
 """
 
 CREATE_CARD_INDEX = """
@@ -325,7 +350,7 @@ CREATE TABLE IF NOT EXISTS recallforge.personal_question_decisions (
 def init_review_tables(conn) -> None:
     for statement in (CREATE_USERS, CREATE_CARDS, CREATE_CARD_INDEX, CREATE_EVENTS, CREATE_EVENT_INDEX,
                       ADD_QUESTION_SCOPE, CREATE_WEAK_ASSIGNMENTS, CREATE_WEAK_ASSIGNMENT_INDEX,
-                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PERSONAL_MEMBERSHIPS, CREATE_PERSONAL_DECISIONS):
+                      CREATE_SCOPE_ASSIGNMENTS, CREATE_SCOPE_ASSIGNMENT_INDEX, CREATE_PHOTOS, CREATE_DISCARDS, CREATE_PERSONAL_MEMBERSHIPS, CREATE_PERSONAL_DECISIONS):
         conn.execute(statement)
 
 
@@ -371,11 +396,30 @@ def require_personal_membership(conn, row: dict, user: str, mode: str) -> None:
         raise ValueError("이 사용자/모드에 배정되지 않은 개인화 문제입니다.")
 
 
-def check_question_access(conn, row: dict, user: str, mode: str) -> None:
+def is_discarded(conn, row: dict, user: str, mode: str) -> bool:
+    return bool(conn.execute("""SELECT 1 FROM recallforge.question_discards
+        WHERE user_id=%s AND mode=%s AND question_id=%s AND collection=%s AND corpus_id=%s""",
+        (user,mode,row["question_id"],row["collection"],row["corpus_id"])).fetchone())
+
+
+def reviewable_preflight(row: dict):
+    if row.get("question_type") == "photo":
+        return None if (row.get("private_owner") is None and row.get("question_scope") == "shared"
+            and row.get("generation_model") == "manual-photo"
+            and row.get("metadata", {}).get("source_type") == "photo"
+            and not row.get("eligible_for_auto_quiz")) else "invalid_photo"
+    return preflight(row)
+
+
+def check_question_access(conn, row: dict, user: str, mode: str, *, allow_discarded=False) -> None:
     if row.get("private_owner") is not None and (row["private_owner"] != user or row.get("question_scope") != "personal"):
         raise ValueError("이 사용자의 학습 자료가 아닙니다.")
     if row.get("question_scope", "shared") == "shared":
         check_status(row, mode)
+        if row.get("question_type") == "photo" and row.get("metadata",{}).get("photo_mode") != mode:
+            raise ValueError("다른 학습 모드의 사진입니다.")
+        if not allow_discarded and is_discarded(conn,row,user,mode):
+            raise ValueError("버린 문제입니다.")
         return
     require_personal_membership(conn, row, user, mode)
     decision = personal_decision(conn, row, user, mode)
@@ -383,6 +427,8 @@ def check_question_access(conn, row: dict, user: str, mode: str) -> None:
         raise ValueError("내 학습에서 제외한 문제입니다.")
     if mode == "study" and row["review_status"] == "draft" and decision != "approved":
         raise ValueError("개인화 문제를 먼저 검수하고 승인하세요.")
+    if not allow_discarded and is_discarded(conn,row,user,mode):
+        raise ValueError("버린 문제입니다.")
 
 
 def read_cards(conn, collection: str, corpus: str, user: str, mode: str,
@@ -400,22 +446,28 @@ LEFT JOIN recallforge.personal_question_decisions pd
     shared_status = "q.review_status IN ('approved','draft')" if mode == "test" else "q.review_status='approved'"
     personal_status = "q.review_status IN ('approved','draft')" if mode == "test" else """(
        q.review_status='approved' OR (q.review_status='draft' AND pd.decision='approved'))"""
-    where = ["q.collection=%s", "q.corpus_id=%s", eligible_sql("c"),
+    where = ["q.collection=%s", "q.corpus_id=%s",
+             f"""({eligible_sql("c")} OR (q.question_type='photo' AND EXISTS
+                 (SELECT 1 FROM recallforge.photo_questions p WHERE p.question_id=q.question_id AND p.mode=%s)))""",
              f"""((q.question_scope='shared' AND {shared_status})
                  OR (q.question_scope='personal' AND {personal_status}
                  AND pd.decision IS DISTINCT FROM 'rejected' AND EXISTS (
                  SELECT 1 FROM recallforge.personal_question_memberships a
                  WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
                  AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))"""]
-    params = [user, mode, user, mode, collection, corpus, user, mode]
+    params = [user, mode, user, mode, collection, corpus, mode, user, mode]
     where.append("(c.private_owner IS NULL OR (c.private_owner=%s AND q.question_scope='personal'))")
     params.append(user)
+    where.append("""NOT EXISTS (SELECT 1 FROM recallforge.question_discards d
+          WHERE d.user_id=%s AND d.mode=%s AND d.question_id=q.question_id
+          AND d.collection=q.collection AND d.corpus_id=q.corpus_id)""")
+    params.extend([user,mode])
     if subject:
         where.append("q.subject=%s")
         params.append(subject)
     rows = conn.execute(select + " WHERE " + " AND ".join(where) +
                         " ORDER BY q.created_at,q.question_id", params).fetchall()
-    return [row for row in rows if preflight(row) is None]
+    return [row for row in rows if reviewable_preflight(row) is None]
 
 
 def due_rows(rows: list[dict], at: datetime, limit: int, new_limit: int) -> list[dict]:
@@ -436,6 +488,8 @@ def public_question(row: dict) -> dict:
         "question_status": row["review_status"],
         "personal_review_status": row.get("personal_review_status"),
         "question_scope": row.get("question_scope", "shared"),
+        "question_type": row.get("question_type", "cloze"),
+        "photo_auto_grade": row.get("question_type")=="photo" and row.get("metadata",{}).get("photo_auto_grade") is True,
         "queue_type": "new" if row["learner_due_at"] is None else "review",
         "due_at_kst": local_time(row["learner_due_at"]),
         "last_rating": row["last_rating"],
@@ -508,8 +562,13 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     check_question_access(conn, row, user, mode)
     verdict = evaluation["verdict"]
     rating = choose_rating(verdict, self_rating)
+    manual = row.get("question_type") == "photo" and evaluation.get("grading_method") == "self_assessment"
+    if row.get("question_type") == "photo" and (
+            (row.get("metadata",{}).get("photo_auto_grade") is True and evaluation.get("grading_method")!="photo_ai")
+            or (row.get("metadata",{}).get("photo_auto_grade") is not True and not manual)):
+        raise ValueError("사진 문제의 채점 방식을 확인하세요.")
     if (rating is None or evaluation["question_issue"] != "none"
-            or evaluation["validation_error"] is not None or not evaluation["api_called"]):
+            or evaluation["validation_error"] is not None or (not evaluation["api_called"] and not manual)):
         return {"recorded": False, "verdict": "uncertain", "rating": None,
                 "reason": evaluation["reason"], "feedback": evaluation["feedback"],
                 "next_due_at_kst": None}
@@ -534,12 +593,14 @@ def record_review(conn, row: dict, user: str, mode: str, evaluation: dict,
     existing = get_existing_event(conn, attempt_id, user, mode, row["collection"],
                                   row["question_id"], evaluation["student_answer"])
     if existing:
+        if manual and existing["verdict"] != verdict:
+            raise ValueError("이미 다른 판정으로 처리된 요청입니다.")
         return {**existing, "idempotent_replay": True}
     current = fetch_question(conn, row["collection"], row["corpus_id"], row["question_id"], lock=True)
     check_question_access(conn, current, user, mode)
     if input_hash(current) != input_hash(row):
         raise RuntimeError("채점 중 원본 문제가 변경되었습니다. 복습 기록을 저장하지 않습니다.")
-    if preflight(current) is not None:
+    if reviewable_preflight(current) is not None:
         raise RuntimeError("문제·근거 재검증에 실패했습니다. 복습 기록을 저장하지 않습니다.")
     at = now_utc()
     previous = user_card(conn, user, mode, current, lock=True)

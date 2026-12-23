@@ -501,6 +501,12 @@ def init_questions(conn) -> None:
     # vector_store.py ingest has already initialized recallforge.study_chunks.
     for statement in (CREATE_QUESTIONS,CREATE_QUESTION_INDEX,CREATE_ATTEMPTS):
         conn.execute(statement)
+    conn.execute("""DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='recallforge.questions'::regclass AND conname='questions_kind_check') THEN
+            ALTER TABLE recallforge.questions DROP CONSTRAINT IF EXISTS questions_question_type_check;
+            ALTER TABLE recallforge.questions ADD CONSTRAINT questions_kind_check CHECK (question_type IN ('cloze','photo'));
+        END IF;
+    END $$""")
 
 
 def select_chunks(conn,collection: str,corpus: str,model: str,subject: str|None,

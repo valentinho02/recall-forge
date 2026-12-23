@@ -78,3 +78,9 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
 .rf-math-block{display:block;margin:.35em 0;text-align:center;max-width:100%}
 .question .rf-math{font-size:1.02em}
 .rf-math-blank{font-weight:700;color:#665d52;text-decoration:underline;text-underline-offset:.15em}
+
+/* Original photo cards, no cropping or re-rendering of the question. */
+.question-photo{display:block;width:auto;max-width:100%;height:auto;max-height:none;margin:12px auto 24px;object-fit:contain;border:1px solid #e1ded7;border-radius:8px;}
+.discard-area{margin-top:24px;padding-top:16px;border-top:1px solid #e8e4dd;}
+.discard-button{color:#8c263e;font-weight:600;}
+.discard-area .help{margin:6px 0 0;}

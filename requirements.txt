@@ -11,3 +11,4 @@ pgvector>=0.3,<1
 fsrs==6.3.4
 numpy>=1.26,<3
 python-dotenv>=1,<2
+Pillow>=11,<14

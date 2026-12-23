@@ -1,6 +1,6 @@
 {$RECALLFORGE_DOMAIN} {
     encode zstd gzip
-    @upload path /api/scope/analyze /api/scope/direct
+    @upload path /api/scope/analyze /api/scope/direct /api/photos
     handle @upload {
         request_body {
             max_size 20MB

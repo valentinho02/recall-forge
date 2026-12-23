@@ -114,7 +114,7 @@ def db_rows(conn, collection, corpus, lock=False):
     return conn.execute("""
         SELECT chunk_id,subject,source,page,pages,heading,content,metadata,
                needs_review,eligible_for_auto_quiz
-        FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL
+        FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL AND metadata->>'source_type' IS DISTINCT FROM 'photo'
         ORDER BY chunk_id
     """ + (" FOR UPDATE" if lock else ""), (collection,corpus)).fetchall()
 
@@ -181,7 +181,7 @@ def run(args):
             report = summary(before,after,overlays,cards)
             report["corpus_id"] = corpus
             # Report unsafe existing cards but never change the status or history.
-            old = conn.execute(SELECT_QUESTION + " WHERE q.collection=%s AND q.corpus_id=%s AND c.private_owner IS NULL"
+            old = conn.execute(SELECT_QUESTION + " WHERE q.collection=%s AND q.corpus_id=%s AND c.private_owner IS NULL AND q.question_type='cloze'"
                                + (" ORDER BY q.question_id FOR UPDATE OF q" if approve else ""),
                                (args.collection,corpus)).fetchall()
             projected = {c["chunk_id"]:c for c in after}

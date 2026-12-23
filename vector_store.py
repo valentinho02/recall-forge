@@ -239,6 +239,13 @@ def init_db(conn, *, hnsw: bool = False) -> None:
     for statement in (CREATE_SCHEMA, CREATE_COLLECTIONS, CREATE_CHUNKS, CREATE_SUBJECT_INDEX):
         conn.execute(statement)
     conn.execute("ALTER TABLE recallforge.study_chunks ADD COLUMN IF NOT EXISTS private_owner TEXT")
+    conn.execute("ALTER TABLE recallforge.study_chunks ALTER COLUMN embedding DROP NOT NULL")
+    conn.execute("""DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='recallforge.study_chunks'::regclass AND conname='study_chunks_embedding_required') THEN
+        ALTER TABLE recallforge.study_chunks ADD CONSTRAINT study_chunks_embedding_required
+          CHECK (embedding IS NOT NULL OR (metadata->>'source_type' IS NOT DISTINCT FROM 'photo' AND NOT eligible_for_auto_quiz));
+      END IF;
+    END $$""")
     conn.execute("CREATE INDEX IF NOT EXISTS study_chunks_owner_idx ON recallforge.study_chunks(collection,corpus_id,private_owner)")
     if hnsw:
         conn.execute(CREATE_HNSW_INDEX)
@@ -282,7 +289,7 @@ def ingest(conn, collection: str, chunks: list[dict], vectors) -> str:
     with conn.cursor() as cur:
         cur.executemany(UPSERT_CHUNK, chunk_parameters(collection,corpus,chunks,vectors))
     count = conn.execute(
-        "SELECT count(*) AS n FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL",
+        "SELECT count(*) AS n FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL AND metadata->>'source_type' IS DISTINCT FROM 'photo'",
         (collection,corpus),
     ).fetchone()["n"]
     if count != len(chunks):
@@ -303,7 +310,7 @@ def stats(conn, collection: str) -> dict:
                count(*) FILTER (WHERE eligible_for_auto_quiz) AS auto_quiz_candidates,
                count(*) FILTER (WHERE needs_review AND {eligible_sql()}) AS curated_chunks
         FROM recallforge.study_chunks
-        WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL
+        WHERE collection=%s AND corpus_id=%s AND private_owner IS NULL AND metadata->>'source_type' IS DISTINCT FROM 'photo'
         GROUP BY subject ORDER BY subject
     """, (collection,corpus)).fetchall()
     total = sum(row["chunks"] for row in subjects)
@@ -349,7 +356,7 @@ def search_chunks(conn, collection: str, query_vector, *, subject: str | None = 
         # avoids HNSW post-filtering misses; transaction-local planner settings.
         conn.execute("SET LOCAL enable_indexscan=off")
         conn.execute("SET LOCAL enable_bitmapscan=off")
-    conditions = ["collection=%s","corpus_id=%s","embedding_model=%s"]
+    conditions = ["collection=%s","corpus_id=%s","embedding_model=%s","embedding IS NOT NULL"]
     params: list[Any] = [vector,collection,corpus,UPSTAGE_PASSAGE]
     if private_owner is None:
         if private_document_id is not None:

@@ -54,14 +54,17 @@ def make_router(*, require_account, settings, db_connect, active_corpus, read_ap
                   AND d.collection=q.collection AND d.corpus_id=q.corpus_id
                   AND d.user_id=%s AND d.mode=%s
                 WHERE q.collection=%s AND q.corpus_id=%s
-                  AND q.question_scope='personal' AND q.review_status IN ('draft','approved')
+                  AND q.question_scope='personal' AND q.question_type='cloze' AND q.review_status IN ('draft','approved')
                   AND EXISTS(SELECT 1 FROM recallforge.personal_question_memberships m
                      WHERE m.user_id=%s AND m.mode=%s AND m.question_id=q.question_id
                        AND m.collection=q.collection AND m.corpus_id=q.corpus_id)
                 AND (c.private_owner IS NULL OR c.private_owner=%s)
+                AND NOT EXISTS (SELECT 1 FROM recallforge.question_discards x
+                  WHERE x.user_id=%s AND x.mode=%s AND x.question_id=q.question_id
+                    AND x.collection=q.collection AND x.corpus_id=q.corpus_id)
                 ORDER BY (d.decision IS NULL AND q.review_status='draft') DESC, q.created_at DESC
                 LIMIT 100
-            """, (account.user_id,mode,collection,corpus,account.user_id,mode,account.user_id)).fetchall()
+            """, (account.user_id,mode,collection,corpus,account.user_id,mode,account.user_id,account.user_id,mode)).fetchall()
             return {"questions": rows}
 
     @router.get("/api/personal/{qid}/preview")

@@ -205,6 +205,8 @@ def prior_status(conn, user: str, mode: str, parent: dict) -> dict:
 def eligibility_reason(row: dict, status: dict, mode: str, minimum: int, at) -> str | None:
     # Shared cards and assigned PDF-scope roots can be remediated.
     # Never treat an existing remediation card as a new parent.
+    if row.get("question_type") == "photo":
+        return "manual_photo_no_text_source"
     if row.get("question_scope", "shared") != "shared" and (
             not status.get("scope_root") or status.get("is_remediation")):
         return "personal_variant_not_a_parent"
@@ -313,7 +315,7 @@ def visible_questions(conn, collection: str, corpus: str, user: str, mode: str,
                q.question_scope,q.review_status
         FROM recallforge.questions q
         JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
-        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND (c.private_owner IS NULL OR c.private_owner=%s) AND
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND q.question_type='cloze' AND (c.private_owner IS NULL OR c.private_owner=%s) AND
           (q.question_scope='shared' OR EXISTS (
             SELECT 1 FROM recallforge.personal_question_memberships a
             WHERE a.question_id=q.question_id AND a.user_id=%s AND a.mode=%s

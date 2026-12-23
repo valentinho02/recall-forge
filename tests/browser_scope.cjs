@@ -18,7 +18,7 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
   try{
     browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
     page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
-    let generated=false, analyzed=false, queue=false, approved=false, direct=false, errors=[];
+    let generated=false, analyzed=false, queue=false, approved=false, direct=false, photo=false, discarded=false, photoGraded=false, errors=[];
     page.on("pageerror",e=>{errors.push(e.message);console.error("pageerror",e.message)});
     page.on("dialog",d=>d.accept());
     await page.route("**/api/**",async route=>{
@@ -48,7 +48,29 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
           assert.deepStrictEqual(request.postDataJSON().topic_ids,[T]);
           assert.equal(request.postDataJSON().allow_partial,true);
           generated=true;data={topics:[{topic:"소멸시효",outcome:"created",question_id:"q_scope"}],warnings:[]};break;
+        case "/api/photos":
+          if(request.method()==="POST"){
+            assert.equal(request.postDataJSON().consent,true);
+            assert.equal(request.postDataJSON().subject,"수학");
+            assert(request.postDataJSON().image.length>10);photo=true;
+            data={question_id:"q_photo",subject:"수학",auto_grade:true};
+          }else data={questions:photo?[{question_id:"q_photo",subject:"수학",question_text:"계산 문제",has_reference:true,discarded}]:[]};
+          break;
+        case "/api/photos/q_photo/image":
+          await route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ZkAAAAASUVORK5CYII=","base64")});return;
+        case "/api/photos/q_photo/review":
+          assert.equal(request.postDataJSON().answer,"4");assert(!request.postDataJSON().verdict);
+          photoGraded=true;data={question_id:"q_photo",verdict:"correct",recorded:true,reference_answer:"4",feedback:"2+2=4",reason:"맞습니다."};break;
+        case "/api/questions/q_photo/discard":
+          assert.equal(request.postDataJSON().question_version,"a".repeat(64));discarded=true;data={discarded:true};break;
+        case "/api/discards":
+          data={questions:discarded?[{question_id:"q_photo",subject:"수학",question_text:"계산 문제"}]:[]};break;
+        case "/api/discards/q_photo":
+          assert.equal(request.method(),"DELETE");discarded=false;data={restored:true};break;
         case "/api/queue":
+          if(u.searchParams.get("question_id")==="q_photo"){
+             data={questions:[{question_id:"q_photo",subject:"수학",question_text:"계산 문제",question_type:"photo",photo_auto_grade:true,question_status:"approved",queue_type:"new",difficulty:"medium",question_version:"a".repeat(64)}]};break;
+          }
           assert.equal(u.searchParams.get("question_id"),"q_scope");queue=true;
           data={questions:[{...question,question_status:"draft",queue_type:"new",difficulty:"medium",question_version:"a".repeat(64)}]};break;
         default:throw new Error("unexpected endpoint "+u.pathname);
@@ -95,6 +117,23 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     await page.locator('[data-scope-quiz="q_pdf"]').first().waitFor();
     assert(direct);assert.deepStrictEqual(errors,[]);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    console.log("Mobile browser flow: legacy scope + private PDF automatic generation and approval OK");
+    assert.equal(await page.locator("#directSubject").getAttribute("placeholder"),"비워 두면 자동 분류");
+    await page.getByRole("button",{name:"사진 문제 등록",exact:true}).click();
+    await page.waitForFunction(()=>{const f=document.getElementById("photoFile");return f&&!f.disabled});
+    await page.locator("#photoFile").setInputFiles({name:"question.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ZkAAAAASUVORK5CYII=","base64")});
+    await page.locator("#photoSubject").fill("수학");await page.locator("#photoConsent").check();
+    await page.getByRole("button",{name:"등록 및 정답 생성",exact:true}).click();
+    await page.getByRole("button",{name:"복습하기",exact:true}).waitFor();
+    await page.getByRole("button",{name:"복습하기",exact:true}).click();
+    await page.locator(".question-photo").waitFor();await page.locator("#answer").fill("4");
+    await page.getByRole("button",{name:"채점 및 기록",exact:true}).click();
+    await page.locator("#gradeFeedback").waitFor();assert(photoGraded);
+    await page.getByRole("button",{name:"이 문제 버리기",exact:true}).click();
+    await page.getByText("1문제 복습 완료",{exact:true}).waitFor();assert(discarded);
+    await page.goto("http://127.0.0.1:"+port+"/#discarded");
+    await page.getByRole("button",{name:"복원",exact:true}).click();
+    await page.getByText("버린 문제 없음",{exact:true}).waitFor();assert(!discarded);
+    assert.deepStrictEqual(errors,[]);
+    console.log("Mobile browser flow: PDF, shared photo upload, grading, discard and restore OK");
   }catch(e){if(page)console.error("Screen:",(await page.locator("body").innerText()).slice(0,2500));throw e}finally{if(browser)await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

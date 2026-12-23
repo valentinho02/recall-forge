@@ -138,11 +138,11 @@ class MembershipTests(unittest.TestCase):
         with self.assertRaises(ValueError):scheduler.check_question_access(conn,row,"other","test")
         self.assertIn("personal_question_memberships",conn.execute.call_args.args[0])
         self.assertEqual(conn.execute.call_args.args[1],("other","test","q","study","c"))
-        conn.execute.return_value.fetchone.side_effect=[{"allowed":1},None]
+        conn.execute.return_value.fetchone.side_effect=[{"allowed":1},None,None]
         scheduler.check_question_access(conn,row,"inho","test")
         conn.execute.return_value.fetchone.side_effect=[{"allowed":1},None]
         with self.assertRaises(ValueError):scheduler.check_question_access(conn,row,"inho","study")
-        conn.execute.return_value.fetchone.side_effect=[{"allowed":1},{"decision":"approved"}]
+        conn.execute.return_value.fetchone.side_effect=[{"allowed":1},{"decision":"approved"},None]
         scheduler.check_question_access(conn,row,"inho","study")
         conn.execute.return_value.fetchone.side_effect=[{"allowed":1},{"decision":"rejected"}]
         with self.assertRaises(ValueError):scheduler.check_question_access(conn,row,"inho","test")

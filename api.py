@@ -342,6 +342,7 @@ def subject_catalog(conn, collection, corpus, user, mode, cards, at):
                count(*) FILTER (WHERE needs_review) AS review_chunks
         FROM recallforge.study_chunks
         WHERE collection=%s AND corpus_id=%s AND (private_owner IS NULL OR private_owner=%s)
+          AND metadata->>'source_type' IS DISTINCT FROM 'photo'
         GROUP BY subject ORDER BY subject
     """, (collection, corpus, user)).fetchall()
     inventory = conn.execute("""
@@ -362,8 +363,12 @@ def subject_catalog(conn, collection, corpus, user, mode, cards, at):
               WHERE a.user_id=%s AND a.mode=%s AND a.question_id=q.question_id
               AND a.collection=q.collection AND a.corpus_id=q.corpus_id)))
           AND (c.private_owner IS NULL OR (c.private_owner=%s AND q.question_scope='personal'))
+          AND (q.question_type<>'photo' OR c.metadata->>'photo_mode'=%s)
+          AND NOT EXISTS (SELECT 1 FROM recallforge.question_discards x
+             WHERE x.user_id=%s AND x.mode=%s AND x.question_id=q.question_id
+             AND x.collection=q.collection AND x.corpus_id=q.corpus_id)
         GROUP BY q.subject
-    """, (user, mode, collection, corpus, user, mode, user)).fetchall()
+    """, (user, mode, collection, corpus, user, mode, user,mode,user,mode)).fetchall()
     sources = {r["subject"]: r for r in source_rows}
     generated = {r["subject"]: r for r in inventory}
     available = defaultdict(lambda: {"total": 0, "due": 0, "new": 0, "future": 0})
@@ -476,6 +481,8 @@ def submit_review(body: ReviewRequest, account: Account = Depends(require_accoun
                 corpus = active_corpus(conn, collection)
                 row = fetch_question(conn, collection, corpus, body.question_id)
                 check_question_access(conn, row, user, mode)
+                if row.get("question_type") == "photo":
+                    raise HTTPException(409, "사진 문제는 자기 채점을 사용하세요.")
                 if input_hash(row) != body.question_version:
                     raise HTTPException(409, "문제가 변경되었습니다. 복습 목록을 다시 불러오세요.")
                 if preflight(row) is not None:
@@ -526,6 +533,12 @@ app.include_router(make_personal_router(require_account=require_account, setting
     db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
     read_api_key=lambda c, a: read_api_key(c, a), user_upstage_client=lambda k: user_upstage_client(k),
     service_errors=service_errors, paid_lock=grading_lock))
+
+from photo_web import make_router as make_photo_router
+app.include_router(make_photo_router(require_account=require_account, settings=lambda: settings(),
+    db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
+    service_errors=service_errors, paid_lock=grading_lock,
+    read_api_key=lambda c,a: read_api_key(c,a), user_upstage_client=lambda k: user_upstage_client(k)))
 
 # Register the frontend last so /api and /docs match first.
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

@@ -322,7 +322,7 @@ def visible_questions(conn,collection,corpus,user,mode,subject):
             q.fingerprint,q.question_scope,q.review_status
         FROM recallforge.questions q
         JOIN recallforge.study_chunks c USING(collection,corpus_id,chunk_id)
-        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND (c.private_owner IS NULL OR c.private_owner=%s)
+        WHERE q.collection=%s AND q.corpus_id=%s AND q.subject=%s AND q.question_type='cloze' AND (c.private_owner IS NULL OR c.private_owner=%s)
           AND (q.question_scope='shared' OR EXISTS (
               SELECT 1 FROM recallforge.personal_question_memberships a
               WHERE a.question_id=q.question_id AND a.collection=q.collection AND
@@ -524,6 +524,9 @@ def list_assignments(conn,collection,corpus,user,mode,limit):
         JOIN recallforge.study_chunks c ON c.collection=q.collection AND c.corpus_id=q.corpus_id AND c.chunk_id=q.chunk_id
         WHERE a.collection=%s AND a.corpus_id=%s AND a.user_id=%s AND a.mode=%s
           AND (c.private_owner IS NULL OR c.private_owner=a.user_id)
+          AND NOT EXISTS (SELECT 1 FROM recallforge.question_discards x
+             WHERE x.user_id=a.user_id AND x.mode=a.mode AND x.question_id=q.question_id
+               AND x.collection=q.collection AND x.corpus_id=q.corpus_id)
         ORDER BY a.created_at DESC,q.question_id LIMIT %s""",
         (collection,corpus,user,mode,limit)).fetchall()
 
