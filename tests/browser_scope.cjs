@@ -83,6 +83,7 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     assert(approved);
     await page.locator(".question").waitFor(); assert((await page.locator(".question").textContent()).includes("기간은"));
     assert(queue);assert.deepStrictEqual(errors,[]);
+    await page.locator("button[data-nav=home]:visible").click();
     await page.getByRole("button",{name:"문제 만들기",exact:true}).click();
     await page.waitForFunction(()=>{const el=document.getElementById("studyPdf");return el&&!el.disabled});
     await page.locator("#studyPdf").setInputFiles({name:"systems.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
