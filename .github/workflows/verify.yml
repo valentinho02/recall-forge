@@ -54,8 +54,15 @@ jobs:
         run: docker compose -f compose.production.yml config --quiet
       - name: Validate HTTPS reverse proxy config
         run: docker run --rm -e RECALLFORGE_DOMAIN -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.10 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Simulate restricted deployment checkout permissions
+        run: |
+          chmod go-rwx requirements.txt ./*.py quality_pack_v*.json
+          chmod -R go-rwx web
       - name: Build application image
         run: docker build -t recallforge-ci .
+      - name: Verify non-root runtime can read private-mode checkout assets
+        run: |
+          docker run --rm recallforge-ci python -c 'import os; from pathlib import Path; assert os.geteuid() == 10001; paths = [Path("/app/bootstrap.py"), Path("/app/personal_pdf.py"), Path("/app/web/index.html")]; assert all(p.read_bytes() for p in paths); assert all(not os.access(p, os.W_OK) for p in paths); print("Non-root app can read source and static files")'
       - name: Smoke-test production configuration without opening ports
         run: |
           docker run --rm -e RECALLFORGE_ENV=production -e RECALLFORGE_MODE=study \
