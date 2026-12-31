@@ -140,6 +140,41 @@ class DBIntegration(unittest.TestCase):
             self.assertEqual((private["generated"],private["personal_drafts"],private["total"]),(0,0,0))
             q=a.get("/api/queue").json()["questions"][0]
             self.assertEqual(q["question_id"],qid);self.assertNotIn("answer",q)
+            # Checkpoint and rubric are private and survive requests/reloads.
+            version=q["question_version"]
+            rubric=f"/api/keywords/{qid}"
+            self.assertEqual(a.put(rubric,json={"question_version":version,"keywords":["가속도"]}).json()["keywords"],["가속도"])
+            self.assertEqual(a.get(rubric,params={"question_version":version}).json()["keywords"],["가속도"])
+            self.assertNotEqual(c.get(rubric,params={"question_version":version}).status_code,200)
+            self.assertEqual(a.put(rubric,json={"question_version":version,"keywords":["없는 요소"]}).status_code,422)
+            snapshot={"questions":[q],"index":0,"counts":{},"outcomes":[],"attempt":str(uuid4()),
+                      "answer":"작성 중","rating":"good","practice":False}
+            self.assertEqual(a.put("/api/study-session",json={"state":snapshot,"revision":2}).status_code,200)
+            self.assertEqual(a.put("/api/study-session",json={"state":None,"revision":1}).status_code,200)
+            self.assertEqual(a.get("/api/study-session").json()["state"],snapshot)
+            self.assertIsNone(b.get("/api/study-session").json()["state"])
+            self.assertEqual(a.put("/api/study-session",json={"state":None,"revision":3}).status_code,200)
+            self.assertIsNone(a.get("/api/study-session").json()["state"])
+            # No API key or real push required for a custom quiz alarm.
+            from datetime import timedelta
+            from study_alarm import utcnow
+            due=utcnow()+timedelta(minutes=5)
+            alarm=a.put("/api/alarm",json={"due_at":due.isoformat(),"questions":[
+                {"prompt":"알짜힘 관련 요소?","options":["가속도","밀도"],"answer_index":0}]}).json()["alarm"]
+            aid=alarm["alarm_id"]
+            self.assertFalse(alarm["active"])
+            self.assertIsNone(b.get("/api/alarm").json()["alarm"])
+            self.assertEqual(b.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"choice":0}).status_code,404)
+            self.assertEqual(a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"choice":0}).status_code,409)
+            with patch("study_alarm.utcnow",return_value=due+timedelta(seconds=1)):
+                wrong=a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"choice":1}).json()["alarm"]
+                self.assertEqual(wrong["phase"],"transcribe")
+                self.assertEqual(a.get("/api/alarm").json()["alarm"]["correct_text"],"가속도")
+                typo=a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"transcription":"가속 도"}).json()["alarm"]
+                self.assertTrue(typo["active"])
+                finished=a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"transcription":"가속도"}).json()["alarm"]
+                self.assertEqual(finished["phase"],"completed")
+                self.assertFalse(finished["active"])
             self.assertEqual(a.put("/api/account/api-key",json={"api_key":"fixture-api-key-123"}).status_code,200)
             grade={"verdict":"correct","question_issue":"none","matched_elements":["가속도"],
                    "missing_elements":[],"incorrect_elements":[],"source_quote":text,
@@ -167,6 +202,7 @@ class DBIntegration(unittest.TestCase):
                 client.assert_called_once_with("fixture-api-key-123")
                 self.assertEqual(a.post("/api/reviews",json=payload).json()["idempotent_replay"],True)
                 call.assert_called_once()
+                self.assertEqual(call.call_args.args[3]["learner_required_keywords"],["가속도"])
             with db_connect() as conn:
                 counts=conn.execute("SELECT count(*) AS n FROM recallforge.review_events WHERE collection=%s",(collection,)).fetchone()
                 self.assertEqual(counts["n"],1)

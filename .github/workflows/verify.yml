@@ -30,7 +30,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
       - run: python atomic_question_benchmark.py
-      - run: node --check web/app.js && node --check web/sw.js && node --check web/math.js && node --check web/install.js
+      - run: node --check web/app.js && node --check web/sw.js && node --check web/math.js && node --check web/install.js && node --check web/alarm.js
       - run: node tests/math_render.cjs
       - run: python -m compileall -q . -x '/\.venv/'
       - uses: actions/setup-node@v4
@@ -42,6 +42,7 @@ jobs:
       - run: node tests/browser_review.cjs
       - run: node tests/browser_grading.cjs
       - run: node tests/browser_install.cjs
+      - run: node tests/browser_study_features.cjs
   deployment:
     runs-on: ubuntu-latest
     env:

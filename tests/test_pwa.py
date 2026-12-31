@@ -20,6 +20,8 @@ class PWA(unittest.TestCase):
         html=self.client.get("/").text
         self.assertIn('src="math.js"',html)
         self.assertIn('src="install.js"',html)
+        self.assertIn('src="alarm.js"',html)
+        self.assertIn("no-cache",self.client.get("/alarm.js").headers["cache-control"])
         self.assertIn('viewport-fit=cover',html)
         self.assertIn('id="installDialog"',html)
         self.assertIn('data-nav="personal"',html)

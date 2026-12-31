@@ -16,6 +16,7 @@
 <script defer src="math.js"></script>
 <script defer src="install.js"></script>
 <script defer src="app.js"></script>
+<script defer src="alarm.js"></script>
 </head>
 <body>
 <section id="authScreen" class="auth-screen" hidden></section>
@@ -27,6 +28,7 @@
       <button data-nav="study" class="nav-item"><span class="nav-icon">▤</span>오늘의 복습<span class="nav-count" id="navDue">0</span></button>
       <button data-nav="personal" class="nav-item"><span class="nav-icon">▣</span>내 문제 검수</button>
       <button data-nav="weak" class="nav-item"><span class="nav-icon target-icon">◎</span>취약 개념</button>
+      <button data-nav="alarm" class="nav-item"><span class="nav-icon">◷</span>문제 알람</button>
       <button data-nav="stats" class="nav-item"><span class="nav-icon">▥</span>학습 통계</button>
     </nav>
     <div class="sidebar-bottom">
@@ -43,6 +45,7 @@
   <button data-nav="study"><span>▤</span>복습</button>
   <button data-nav="personal"><span>▣</span>내 문제</button>
   <button data-nav="weak"><span>◎</span>취약 개념</button>
+  <button data-nav="alarm"><span>◷</span>알람</button>
   <button data-nav="stats"><span>▥</span>통계</button>
 </nav>
 <dialog id="installDialog" class="install-dialog" aria-labelledby="installTitle">

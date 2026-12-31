@@ -114,3 +114,32 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
   .card,.study-card,.account-card{min-width:0;overflow-wrap:anywhere}
 }
 @media(max-width:380px){.mobile-nav button{font-size:10px}.mobile-brand{gap:6px}.top-right .mini-demo{display:none}}
+
+/* Account-private recall preferences and quiz alarm */
+.keyword-box{margin-top:20px;border:1px solid var(--line);border-radius:12px;padding:15px}
+.keyword-box h3,.alarm-push h3{margin:0 0 8px;font-size:16px}
+.keyword-box .secondary{margin-top:12px}
+.alarm-card{max-width:790px;margin-bottom:20px}
+.alarm-card h2{margin:0 0 12px}
+.alarm-card label.answer-label{margin-top:16px}
+.alarm-question{min-width:0;border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:18px}
+.alarm-question legend{padding:0 8px;font-weight:700}
+.alarm-option-row{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;align-items:center;margin:9px 0}
+.alarm-radio{font-size:13px;display:flex;align-items:center;gap:5px;white-space:nowrap}
+.alarm-radio input{accent-color:var(--red-dark);width:18px;height:18px}
+.alarm-push{background:#f6f4ef;border-radius:12px;padding:14px;margin-top:18px}
+.alarm-push .secondary{margin-top:12px}
+.alarm-choices{display:grid;gap:10px;margin-top:12px}
+.alarm-choice{text-align:left;white-space:normal;overflow-wrap:anywhere;min-height:49px}
+.alarm-choice span{font-weight:750}
+.alarm-reference{font-weight:750;font-size:18px!important;white-space:pre-wrap;overflow-wrap:anywhere}
+.alarm-wide{width:100%;margin-top:14px}
+.alarm-time{font-size:clamp(22px,4vw,32px);font-weight:750;overflow-wrap:anywhere;margin:10px 0}
+.ringing{border-color:var(--red-dark)}
+.alarm-done{max-width:790px;margin-bottom:12px}
+@media(max-width:700px){
+ .mobile-nav{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .mobile-nav button{font-size:10px}
+ .alarm-question{padding:12px}
+ .alarm-option-row{grid-template-columns:64px minmax(0,1fr)}
+}

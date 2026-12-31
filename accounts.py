@@ -148,6 +148,10 @@ def init_tables(conn) -> None:
         conn.execute(sql)
     from pdf_automation import init_automation
     init_automation(conn)
+    from study_preferences import init_preferences
+    from study_alarm import init_alarms
+    init_preferences(conn)
+    init_alarms(conn)
 
 
 def create_account(conn, username: str, password: str, *, legacy_user: str | None = None) -> Account:

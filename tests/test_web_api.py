@@ -267,7 +267,7 @@ class WebAPI(unittest.TestCase):
              patch.object(api, "create_session", return_value="a"*43):
             r = self.client.post("/api/auth/login",json={"username":"inho","password":"example-test-secret"})
         self.assertEqual(r.status_code,200,r.text)
-        self.assertEqual(r.json(),{"username":"inho","api_key_saved":True})
+        self.assertEqual(r.json(),{"username":"inho","api_key_saved":True,"study_session_supported":True})
         self.assertIn("HttpOnly",r.headers["set-cookie"])
         self.assertIn("SameSite=strict",r.headers["set-cookie"])
         self.assertNotIn("example-test-secret",r.text)

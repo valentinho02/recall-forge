@@ -8,11 +8,12 @@ from __future__ import annotations
 from source_quality import eligible_sql
 
 import logging
+import asyncio
 import hashlib
 import time
 from collections import deque, defaultdict
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from threading import Lock
@@ -67,7 +68,22 @@ else:
 from recallforge_mcp import mcp_lifespan, MCPEndpoint
 from starlette.routing import Route
 mcp_services = {}
-app = FastAPI(lifespan=mcp_lifespan(mcp_services,hosts,PUBLIC_ORIGIN),title="RecallForge", version="1.0.0-rc1",
+from study_alarm import make_router as make_alarm_router, alarm_worker
+from study_preferences import make_router as make_preferences_router, read_keywords
+
+@asynccontextmanager
+async def application_lifespan(app):
+    async with mcp_lifespan(mcp_services,hosts,PUBLIC_ORIGIN)(app):
+        stop = asyncio.Event()
+        worker = asyncio.create_task(alarm_worker(db_connect,PUBLIC_ORIGIN,stop)) if PRODUCTION else None
+        try:
+            yield
+        finally:
+            if worker:
+                stop.set()
+                await worker
+
+app = FastAPI(lifespan=application_lifespan,title="RecallForge", version="1.0.0-rc1",
               docs_url=None if PRODUCTION else "/docs", redoc_url=None,
               openapi_url=None if PRODUCTION else "/openapi.json")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
@@ -109,7 +125,7 @@ async def local_only(request: Request, call_next):
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if PRODUCTION:
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
-    if request.url.path in {"/", "/index.html", "/app.js", "/math.js", "/install.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
+    if request.url.path in {"/", "/index.html", "/app.js", "/math.js", "/install.js", "/alarm.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
         response.headers["Cache-Control"] = "no-cache"
     if request.url.path.startswith("/api/") or request.url.path == "/mcp":
         response.headers["Cache-Control"] = "no-store"
@@ -154,7 +170,8 @@ def require_account(request: Request) -> Account:
 
 
 def account_status(account: Account) -> dict:
-    return {"username": account.username, "api_key_saved": account.key_saved}
+    return {"username": account.username, "api_key_saved": account.key_saved,
+            "study_session_supported": True}
 
 
 def login_response(request: Request, account: Account, token: str):
@@ -523,6 +540,7 @@ def submit_review(body: ReviewRequest, account: Account = Depends(require_accoun
                 if not body.practice:
                     previous = user_card(conn, user, mode, row)
                     check_due(previous, now_utc(), False)
+                keywords = read_keywords(conn,user,collection,mode,corpus,body.question_id,body.question_version)
                 key = read_api_key(conn, account)
                 if not key:
                     raise HTTPException(409, "설정에서 본인의 Upstage API 키를 등록하세요.",
@@ -530,7 +548,9 @@ def submit_review(body: ReviewRequest, account: Account = Depends(require_accoun
             # External API call outside the DB transaction; every answer is semantically graded.
             model = model_from_env(None, "UPSTAGE_EVALUATOR_MODEL")
             with user_upstage_client(key) as client:
-                evaluation = evaluate_answer(client, model, row, answer, allow_draft=(mode == "test" or row.get("question_scope") == "personal"))
+                evaluation = evaluate_answer(client, model, row, answer,
+                    allow_draft=(mode == "test" or row.get("question_scope") == "personal"),
+                    **({"required_keywords":keywords} if keywords else {}))
             if body.practice:
                 result = {"practice": True, "recorded": False, "verdict": evaluation["verdict"],
                           "question_id": body.question_id, "reason": evaluation["reason"],
@@ -574,6 +594,10 @@ app.include_router(make_photo_router(require_account=require_account, settings=l
     read_api_key=lambda c,a: read_api_key(c,a), user_upstage_client=lambda k: user_upstage_client(k)))
 
 app.router.routes.append(Route("/mcp",endpoint=MCPEndpoint(),methods=["GET","POST","DELETE"]))
+
+app.include_router(make_preferences_router(require_account=require_account,settings=lambda:settings(),
+    db_connect=lambda:db_connect(),active_corpus=lambda c,coll:active_corpus(c,coll),service_errors=service_errors))
+app.include_router(make_alarm_router(require_account=require_account,db_connect=lambda:db_connect(),service_errors=service_errors))
 
 # Register the frontend last so /api and /docs match first.
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

@@ -13,3 +13,4 @@ numpy>=1.26,<3
 python-dotenv>=1,<2
 Pillow>=11,<14
 mcp==1.29.0
+pywebpush>=2.5,<3
