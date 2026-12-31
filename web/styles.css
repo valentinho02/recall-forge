@@ -86,3 +86,31 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
 .discard-area .help{margin:6px 0 0;}
 .accuracy-reset{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}.accuracy-reset h2{font-size:16px;margin:0}.accuracy-reset .help{margin-top:5px}.reset-accuracy-button{color:var(--red-dark);border-color:#d8bcc2;white-space:nowrap}.reset-accuracy-button:disabled{opacity:.55;cursor:not-allowed}
 .pdf-progress{margin-top:18px;padding:16px;border-radius:10px;background:#f8f5f1;border:1px solid var(--line)}.pdf-progress-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px}.pdf-progress-head strong{overflow-wrap:anywhere}.pdf-progress-head b{font-size:20px;font-variant-numeric:tabular-nums;color:var(--red-dark);white-space:nowrap}.pdf-progress progress{display:block;width:100%;height:10px;margin-top:12px;appearance:none;border:0;border-radius:8px;background:#e5e1da;accent-color:var(--red);overflow:hidden}.pdf-progress progress::-webkit-progress-bar{background:#e5e1da;border-radius:8px}.pdf-progress progress::-webkit-progress-value{background:var(--red);border-radius:8px}.pdf-progress progress::-moz-progress-bar{background:var(--red);border-radius:8px}
+
+/* Home-screen app: keep controls above iOS/Android safe areas. */
+.app-installed .install-trigger{display:none!important}
+.auth-install{width:100%;margin-top:8px}
+.install-dialog{width:min(420px,calc(100% - 32px));max-height:calc(100dvh - 48px);overflow:auto;border:1px solid var(--line);border-radius:20px;padding:24px;color:var(--text);background:var(--surface);box-shadow:0 16px 60px #27252336}
+.install-dialog::backdrop{background:#27252373}
+.install-head{display:flex;align-items:center;gap:12px}
+.install-head h2{font-size:21px;margin:0}
+.install-dialog ol{padding-left:24px;margin:18px 0;line-height:1.7}
+.install-dialog li+li{margin-top:10px}
+.install-close{width:100%;margin-top:12px}
+@media(max-width:700px){
+  .shell{min-height:100dvh}
+  .topbar{height:calc(62px + env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px);padding-left:max(17px,env(safe-area-inset-left,0px));padding-right:max(17px,env(safe-area-inset-right,0px))}
+  .page{padding-bottom:calc(82px + env(safe-area-inset-bottom,0px))}
+  main{padding-left:max(17px,env(safe-area-inset-left,0px));padding-right:max(17px,env(safe-area-inset-right,0px))}
+  .mobile-nav{grid-template-columns:repeat(5,minmax(0,1fr));padding:7px max(8px,env(safe-area-inset-right,0px)) calc(9px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px))}
+  .mobile-nav button{min-width:0;font-size:11px;min-height:49px}
+  .mobile-nav button.active{color:var(--red-dark);background:#f3e7e9}
+  .top-settings,.secondary{min-height:44px}
+  .top-settings{margin-left:6px}
+  .auth-screen{min-height:100dvh;padding:max(20px,env(safe-area-inset-top,0px)) max(20px,env(safe-area-inset-right,0px)) max(20px,env(safe-area-inset-bottom,0px)) max(20px,env(safe-area-inset-left,0px))}
+  .auth-card{padding:25px}
+  input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px!important;max-width:100%}
+  .card-header{flex-wrap:wrap}
+  .card,.study-card,.account-card{min-width:0;overflow-wrap:anywhere}
+}
+@media(max-width:380px){.mobile-nav button{font-size:10px}.mobile-brand{gap:6px}.top-right .mini-demo{display:none}}

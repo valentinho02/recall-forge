@@ -17,7 +17,15 @@ class PWA(unittest.TestCase):
         for icon in m["icons"]:
             self.assertEqual(self.client.get(icon["src"]).status_code,200)
         self.assertIn("manifest.webmanifest", self.client.get("/").text)
-        self.assertIn('src="math.js"',self.client.get("/").text)
+        html=self.client.get("/").text
+        self.assertIn('src="math.js"',html)
+        self.assertIn('src="install.js"',html)
+        self.assertIn('viewport-fit=cover',html)
+        self.assertIn('id="installDialog"',html)
+        self.assertIn('data-nav="personal"',html)
+        install=self.client.get("/install.js")
+        self.assertEqual(install.status_code,200)
+        self.assertIn("no-cache",install.headers["cache-control"])
         math=self.client.get("/math.js")
         self.assertEqual(math.status_code,200)
         self.assertIn("no-cache",math.headers["cache-control"])
