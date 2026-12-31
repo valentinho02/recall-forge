@@ -61,6 +61,6 @@ class WholePdf(unittest.TestCase):
         with patch("personal_pdf.call_json",side_effect=call):
             steps=[]
             generate_cards(None,chunks,10,"study","corpus","gen","qa",[],lambda *step:steps.append(step))
-        self.assertEqual(steps[-1],("generating",2*len(list(batch_sources(chunks))),2*len(list(batch_sources(chunks)))))
+        self.assertEqual(steps[-1],("generating",7*len(list(batch_sources(chunks))),7*len(list(batch_sources(chunks)))))
         self.assertEqual(seen,[c["chunk_id"] for c in chunks])
         self.assertGreater(len(list(batch_sources(chunks))),1)

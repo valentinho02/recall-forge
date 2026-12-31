@@ -22,13 +22,31 @@ CONCEPT = {"question":"가상 메모리를 이용하는 프로세스에서 논�
     "concept":"가상 메모리","difficulty":"medium","evidence":TEXT,
     "explanation":"가상 메모리를 사용하면 물리 메모리보다 큰 논리 주소 공간을 사용할 수 있다."}
 
-def fake_chat(client,model,prompt,payload,schema,**kwargs):
-    if model=="gen" or "sources" in payload:
-        return {"items":[{"chunk_id":payload["sources"][0]["chunk_id"],**CONCEPT}]},{}
+def fixture_reply(payload, candidates):
+    phase=payload["phase"]
+    if phase=="plan":
+        items=[]
+        for chunk in payload["sources"]:
+            for c in candidates:
+                if c["evidence"] in chunk["text"] and c["concept"] not in payload["attempted_goals"]:
+                    items.append({"chunk_id":chunk["chunk_id"],"objective":c["concept"],
+                                  "evidence":c["evidence"],"kind":"definition"})
+        return {"items":items[:payload["quota"]]},{}
+    if phase in ("generate","repair"):
+        return {"items":[{"goal_id":g["goal_id"],**{k:c[k] for k in ("question","answer","difficulty","explanation")}}
+            for g in payload["goals"] for c in candidates if c["concept"]==g["objective"]]},{}
+    if phase=="solve":
+        # An independent fixture lookup by stem, never by reference answer.
+        assert all(set(i)=={"question_id","question","source"} for i in payload["items"])
+        return {"items":[{"question_id":i["question_id"],"solvable":True,"deliverable_count":1,
+            "answer":next(c["answer"] for c in candidates if c["question"]==i["question"]),
+            "reason":"원문 근거"} for i in payload["items"]]},{}
+    assert phase=="validate"
     return {"items":[{"question_id":c["question_id"],"pass":True,"score":96,
-        **{k:True for k in QA_FLAGS},
-        "independent_answer":c["reference_answer"],
-        "reason":"명확한 원문 근거"} for c in payload["items"]]},{}
+        **{k:True for k in QA_FLAGS},"reason":"명확한 원문 근거"} for c in payload["items"]]},{}
+
+def fake_chat(client,model,prompt,payload,schema,**kwargs):
+    return fixture_reply(payload,[CONCEPT])
 
 class PrivatePdf(unittest.TestCase):
     def chunks(self, owner="alice", mode="study"):
@@ -51,31 +69,60 @@ class PrivatePdf(unittest.TestCase):
             cards,fail,calls=generate_cards(None,self.chunks(),3,"study","corpus","gen","qa",[])
         self.assertEqual(len(cards),1)
         self.assertEqual(cards[0]["quality_score"],96)
-        self.assertEqual(calls,3)
-        self.assertEqual(fail,{"duplicate":1,"no_grounded_candidate":1})
+        self.assertEqual(calls,5)
+        self.assertEqual(fail,{"no_grounded_goal":1})
         self.assertEqual(cards[0]["question_type"],"short_answer")
         self.assertIsNone(preflight({**self.chunks()[0],**cards[0]}))
         self.assertIsNotNone(preflight({**self.chunks()[0],**cards[0],"evidence_start":1}))
 
     def test_ungrounded_and_low_quality_are_not_saved(self):
         def bad(client,model,prompt,payload,schema,**kwargs):
-            if model=="gen":
-                return {"items":[{"chunk_id":payload["sources"][0]["chunk_id"],**CONCEPT,
-                                  "question":"Highly simple ____ (RISC)"}]},{}
-            self.fail("Invalid question must not reach QA")
+            phase=payload["phase"]
+            if phase in ("generate","repair"):
+                return {"items":[{"goal_id":payload["goals"][0]["goal_id"],
+                                  **CONCEPT,"question":"Highly simple ____ (RISC)"}]},{}
+            self.assertEqual(phase,"plan","Invalid question must not reach solver or QA")
+            return fake_chat(client,model,prompt,payload,schema,**kwargs)
         with patch("personal_pdf.call_json",side_effect=bad):
             cards,fail,calls=generate_cards(None,self.chunks(),1,"study","corpus","gen","qa",[])
             self.assertEqual(cards,[])
-            self.assertEqual(calls,2)
+            self.assertEqual(fail["invalid_candidate"],2)
         def reject(*args,**kwargs):
+            payload=args[3]
             result,usage=fake_chat(*args,**kwargs)
-            if args[1]=="qa":
+            if payload["phase"]=="validate":
                 result["items"][0]["standalone"]=False
             return result,usage
         with patch("personal_pdf.call_json",side_effect=reject):
             cards,fail,calls=generate_cards(None,self.chunks(),1,"study","corpus","gen","qa",[])
             self.assertEqual(cards,[])
-            self.assertEqual(fail,{"quality_review_required":1,"duplicate":1,"no_grounded_candidate":1})
+            self.assertEqual(fail["quality_review_required"],1)
+            self.assertEqual(fail["duplicate"],1)
+
+    def test_blind_solver_cannot_see_reference_and_repair_must_pass_fresh_checks(self):
+        phases=[]
+        repaired={**CONCEPT,"question":"가상 메모리에서 물리 메모리 용량보다 큰 논리 주소 공간을 사용할 수 있는가?"}
+        def fake(*args,**kwargs):
+            payload=args[3];phase=payload["phase"];phases.append(phase)
+            result,usage=fixture_reply(payload,[repaired] if "repair" in phases else [CONCEPT])
+            if phase=="solve" and "repair" not in phases:
+                result["items"][0]["deliverable_count"]=2
+            if phase=="validate":
+                self.assertEqual(payload["items"][0]["blind_answer"],repaired["answer"])
+            return result,usage
+        with patch("personal_pdf.call_json",side_effect=fake):
+            cards,fail,calls=generate_cards(None,self.chunks(),1,"study","corpus","gen","qa",[])
+        self.assertEqual(phases,["plan","generate","solve","repair","solve","validate"])
+        self.assertEqual(fail["independent_solution_failed"],1)
+        self.assertEqual(cards[0]["question_text"],repaired["question"])
+
+    def test_blind_numeric_conflict_and_missing_or_duplicate_verdicts_fail(self):
+        from atomic_question_engine import blind_pass, indexed_items, qa_pass
+        self.assertFalse(blind_pass({"solvable":True,"deliverable_count":1,"answer":"9회"},"10회"))
+        self.assertTrue(blind_pass({"solvable":True,"deliverable_count":1,"answer":"9.0회"},"9회"))
+        self.assertFalse(blind_pass({"solvable":True,"deliverable_count":True,"answer":"9회"},"9회"))
+        self.assertFalse(qa_pass({"pass":True,"score":100,**{k:True for k in QA_FLAGS},"answers_agree":False}))
+        self.assertEqual(indexed_items({"items":[{"question_id":"q"},{"question_id":"q"}]},"question_id"),{})
 
     def test_invalid_pdf_limits_and_selection(self):
         with self.assertRaises(ValueError):
@@ -86,11 +133,13 @@ class PrivatePdf(unittest.TestCase):
             prepare_document(DOC,"a","study","s","c","전체",1,"x")
 
     def test_v2_card_preflight_remains_valid_and_new_specificity_gate(self):
-        from concept_quality import make_concept_card, concept_preflight, LEGACY_VERSION, VERSION
+        from concept_quality import make_concept_card, concept_preflight, LEGACY_VERSION, PREVIOUS_VERSION, VERSION
         from question_generator import CandidateError
         chunk=self.chunks()[0]
         old=make_concept_card(chunk,CONCEPT,"study","corpus","fixture",version=LEGACY_VERSION)
         self.assertIsNone(concept_preflight({**chunk,**old}))
+        v3=make_concept_card(chunk,CONCEPT,"study","corpus","fixture",version=PREVIOUS_VERSION)
+        self.assertIsNone(concept_preflight({**chunk,**v3}))
         new=make_concept_card(chunk,CONCEPT,"study","corpus","fixture")
         self.assertEqual(new["prompt_version"],VERSION)
         self.assertIsNone(concept_preflight({**chunk,**new}))
@@ -102,34 +151,23 @@ class PrivatePdf(unittest.TestCase):
         sentences=[f"실험 시스템의 작업 유형 T{i:02d}는 계산 결과를 전용 레지스터 R{i:02d}에 저장한다." for i in range(24)]
         document=Document("fixture.pdf",1,[Page(1,"\n".join(sentences),True)])
         chunks=prepare_document(document,"alice","study","study","corpus","컴퓨터 구조",16,"fixture.pdf")[2]
-        emitted=set()
-        stages=[]
-        quotas=[]
+        stages=[]; quotas=[]
+        candidates=[{"question":f"실험 시스템의 실행 규약에서 작업 유형 T{i:02d}가 계산한 결과는 어느 전용 레지스터에 저장해야 하는가?",
+                     "answer":f"R{i:02d}","concept":f"작업 T{i:02d}의 레지스터",
+                     "difficulty":"medium","evidence":sentence,
+                     "explanation":f"실험 시스템의 규약은 T{i:02d}에 R{i:02d}를 지정한다."}
+                    for i,sentence in enumerate(sentences)]
         def fake_more(client,model,prompt,payload,schema,**kwargs):
-            if "sources" in payload:
+            if payload["phase"]=="plan":
                 quotas.append(payload["quota"])
                 if payload["refill"]:
-                    self.assertTrue(payload["avoid_questions"])
+                    self.assertTrue(payload["attempted_goals"])
                     self.assertTrue(payload["existing_questions"])
-                result=[]
-                for c in payload["sources"]:
-                    for i,sentence in enumerate(sentences):
-                        if sentence in c["text"] and i not in emitted:
-                            emitted.add(i)
-                            result.append({"chunk_id":c["chunk_id"],
-                                "question":f"실험 시스템의 실행 규약에서 작업 유형 T{i:02d}가 계산한 결과는 어느 전용 레지스터에 저장해야 하는가?",
-                                "answer":f"R{i:02d}","concept":f"작업 T{i:02d}의 레지스터",
-                                "difficulty":"medium","evidence":sentence,
-                                "explanation":f"실험 시스템의 규약은 T{i:02d}에 R{i:02d}를 지정한다."})
-                            if len(result)>=payload["quota"]: return {"items":result},{}
-                return {"items":result},{}
-            verdicts=[]
-            for c in payload["items"]:
-                good=c["reference_answer"] not in ("R00","R01")
-                verdicts.append({"question_id":c["question_id"],"pass":True,"score":98,
-                    **{k:True for k in QA_FLAGS},"specificity":good,
-                    "independent_answer":c["reference_answer"],"reason":"fixture"})
-            return {"items":verdicts},{}
+            result,usage=fixture_reply(payload,candidates)
+            if payload["phase"]=="validate":
+                for verdict,item in zip(result["items"],payload["items"]):
+                    verdict["specificity"]=item["reference_answer"] not in ("R00","R01")
+            return result,usage
         with patch("personal_pdf.call_json",side_effect=fake_more):
             cards,fail,calls=generate_cards(None,chunks,16,"study","corpus","gen","qa",[],lambda *p:stages.append(p))
         self.assertEqual(len(cards),16)
@@ -139,24 +177,25 @@ class PrivatePdf(unittest.TestCase):
         self.assertTrue(any(p[0]=="refilling" for p in stages))
         self.assertEqual(fail["quality_review_required"],2)
         self.assertTrue(all(c["answer"] not in ("R00","R01") for c in cards))
-        self.assertLessEqual(calls,2*(len(chunks)+MAX_REFILL_BATCHES))
+        self.assertLessEqual(calls,8*(len(chunks)+MAX_REFILL_BATCHES))
 
     def test_incomplete_generation_retries_smaller_quota_and_never_bypasses_qa(self):
         quotas=[]
+        other={**CONCEPT,"concept":"가상 메모리의 크기 관계","question":"가상 메모리에서 물리 메모리보다 큰 논리 주소 공간이 가능한가?"}
         def fake_truncated(client,model,prompt,payload,schema,**kwargs):
-            if "sources" in payload:
+            if payload["phase"]=="generate":
                 quotas.append(payload["quota"])
                 if len(quotas)==1:
                     raise RuntimeError("모델 응답 미완료: 결과를 확정하지 않습니다.")
-                if len(quotas)>2: return {"items":[]},{}
-                return {"items":[{"chunk_id":payload["sources"][0]["chunk_id"],**CONCEPT}]},{}
-            return {"items":[]},{} # missing independent verdict cannot save
+            if payload["phase"]=="solve":
+                return {"items":[]},{}
+            return fixture_reply(payload,[CONCEPT,other])
         with patch("personal_pdf.call_json",side_effect=fake_truncated):
             cards,fail,calls=generate_cards(None,self.chunks(),4,"study","corpus","gen","qa",[])
-        self.assertEqual(quotas[:2],[6,3])
+        self.assertEqual(quotas[:2],[2,1])
         self.assertEqual(cards,[])
         self.assertEqual(fail["incomplete_generation"],1)
-        self.assertEqual(fail["quality_review_required"],1)
+        self.assertEqual(fail["independent_solution_failed"],1)
 
     def test_max_target_and_spread_across_document(self):
         from personal_pdf import select_spread
@@ -181,17 +220,12 @@ class PrivatePdf(unittest.TestCase):
                 lines.append(line);facts[line]=(code,answer)
             pages.append(Page(page,"\n".join(lines),True))
         chunks=prepare_document(Document("fixture.pdf",15,pages),"alice","study","study","corpus","컴퓨터 구조",100,"fixture.pdf")[2]
+        candidates=[{"question":f"합성 검증 시스템에서 작업 {code}를 실행한 후 계산 결과를 어느 전용 레지스터에 저장하는가?",
+            "answer":a,"concept":f"{code}의 결과 저장 위치","difficulty":"medium","evidence":line,
+            "explanation":f"해당 실행 규약은 {code}의 결과를 {a}에 저장하도록 명시한다."}
+            for line,(code,a) in facts.items()]
         def generate(client,model,prompt,payload,schema,**kwargs):
-            if "sources" not in payload:
-                return fake_chat(client,model,prompt,payload,schema,**kwargs)
-            items=[]
-            for c in payload["sources"]:
-                for line in c["text"].splitlines():
-                    code,a=facts[line]
-                    items.append({"chunk_id":c["chunk_id"],"question":f"합성 검증 시스템에서 작업 {code}를 실행한 후 계산 결과를 어느 전용 레지스터에 저장하는가?",
-                        "answer":a,"concept":f"{code}의 결과 저장 위치","difficulty":"medium","evidence":line,
-                        "explanation":f"해당 실행 규약은 {code}의 결과를 {a}에 저장하도록 명시한다."})
-            return {"items":items[:payload["quota"]]},{}
+            return fixture_reply(payload,candidates)
         with patch("personal_pdf.call_json",side_effect=generate):
             cards,failed,calls=generate_cards(None,chunks,100,"study","corpus","gen","qa",[])
         self.assertEqual(len(cards),100)
@@ -261,7 +295,7 @@ class PrivatePdfDatabase(unittest.TestCase):
                 replay=run_direct_pdf(None,DOC,**kw)
             self.assertEqual(result["created"],1)
             self.assertTrue(replay["replayed"]);self.assertEqual(replay["chat_calls"],0)
-            self.assertEqual(gen.call_count,3)
+            self.assertEqual(gen.call_count,5)
             with db_connect() as conn:
                 register_vector(conn)
                 cards=read_cards(conn,collection,corpus,owner.user_id,"study")

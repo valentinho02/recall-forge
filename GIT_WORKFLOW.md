@@ -22,6 +22,16 @@ code .
 ```
 
 ## 2. 직접 수정한 코드를 GitHub에 올리기
+
+배포 브랜치는 `release/pwa-v2`로 유지하며 기본 브랜치 `main`에도 검수된 이력을 반영합니다.
+배포 브랜치의 CI가 성공하면 아래처럼 기본 브랜치를 fast-forward 합니다(두 브랜치가 분기한 경우 중단하고 PR로 해결).
+```bash
+git fetch origin
+git push origin origin/release/pwa-v2:main
+```
+`--force`는 사용하지 않습니다. GitHub 기본 브랜치에서 이력을 볼 수 있습니다.
+
+
 먼저 수정 내역을 검토하고, 실제 변경한 소스 파일만 선택적으로 추가합니다.
 
 ```bash
