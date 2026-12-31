@@ -29,6 +29,13 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
         case "/api/stats/reset-accuracy":
           assert.deepStrictEqual(request.postDataJSON(),{confirmed:true});statsReset=true;
           data={reset:true,accuracy_reset_at_kst:"2026-12-23T15:00:00+09:00"};break;
+        case "/api/account/pdf-imports":data={jobs:[{job_id:"fixture-external",filename:"external.pdf",state:"ready",result:{created:5,subject:"운영체제"}}]};break;
+        case "/api/account/pdf-token":
+          if(request.method()==="POST"){
+            assert.equal(u.searchParams.get("confirmed"),"true");
+            data={token:"rf_pdf_"+"a".repeat(43),expires_in_days:90};
+          }else{ assert.equal(request.method(),"DELETE");data={revoked:true};}
+          break;
         case "/api/scope/questions":data={questions:[...(generated?[{...question,personal_review_status:approved?"approved":null}]:[]),...(direct?[{...question,question_id:"q_pdf",subject:"운영체제",scope_topic:"가상 메모리",personal_review_status:"approved"}]:[])]};break;
         case "/api/personal":data={questions:generated?[{...question,personal_review_status:approved?"approved":null}]:[]};break;
         case "/api/personal/q_scope/preview":data={...question,question_version:"a".repeat(64),answer:"테스트 답",source:"fixture.pdf",evidence:"테스트 근거",source_ok:true};break;
@@ -95,6 +102,7 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     // Wait for initial history loading; setInputFiles can set disabled inputs,
     // unlike a human user, and a pending render would discard the selected file.
     await page.waitForFunction(()=>{const el=document.getElementById("studyPdf");return el&&!el.disabled});
+    await page.getByText("external.pdf",{exact:true}).waitFor();
     await page.locator("#studyPdf").setInputFiles({name:"study.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.7 mock")});
     await page.locator("#pdfConsent").check();
     assert.equal(await page.locator("#studyPdf").evaluate(el=>el.files.length),1);
@@ -148,6 +156,13 @@ const question={question_id:"q_scope",subject:"민법",scope_topic:"소멸시효
     await page.goto("http://127.0.0.1:"+port+"/#discarded");
     await page.getByRole("button",{name:"복원",exact:true}).click();
     await page.getByText("버린 문제 없음",{exact:true}).waitFor();assert(!discarded);
+    assert.deepStrictEqual(errors,[]);
+    await page.goto("http://127.0.0.1:"+port+"/#settings");
+    await page.getByRole("button",{name:"연동 토큰 발급",exact:true}).click();
+    await page.locator("#pdfTokenValue").waitFor({state:"visible"});
+    assert.equal(await page.locator("#pdfTokenValue").inputValue(),"rf_pdf_"+"a".repeat(43));
+    await page.getByRole("button",{name:"연동 해제",exact:true}).click();
+    await page.locator("#pdfTokenValue").waitFor({state:"hidden"});
     assert.deepStrictEqual(errors,[]);
     console.log("Mobile browser flow: PDF, shared photo upload, grading, discard and restore OK");
   }catch(e){if(page)console.error("Screen:",(await page.locator("body").innerText()).slice(0,2500));throw e}finally{if(browser)await browser.close();server.close();}

@@ -239,6 +239,20 @@ class PrivatePdfDatabase(unittest.TestCase):
                 conn.execute("INSERT INTO recallforge.collections(name,active_corpus) VALUES(%s,%s)",(collection,corpus))
                 owner=create_account(conn,"pdf_a_"+suffix,"fixture-password-123")
                 other=create_account(conn,"pdf_b_"+suffix,"fixture-password-123")
+                from pdf_automation import issue_token,revoke_token,machine_account,reserve_import,finish_import,get_import
+                token=issue_token(conn,owner)
+                self.assertEqual(machine_account(conn,"Bearer "+token).user_id,owner.user_id)
+                receipt=uuid4().hex
+                first,created=reserve_import(conn,owner.user_id,receipt,"fixture-hash","lecture.pdf")
+                self.assertTrue(created)
+                finish_import(conn,owner.user_id,receipt,"ready",{"created":1})
+                replay,created=reserve_import(conn,owner.user_id,uuid4().hex,"fixture-hash","other.pdf")
+                self.assertFalse(created)
+                self.assertEqual(replay["job_id"],receipt)
+                self.assertEqual(replay["result"]["created"],1)
+                self.assertIsNone(get_import(conn,other.user_id,receipt))
+                revoke_token(conn,owner)
+                self.assertIsNone(machine_account(conn,"Bearer "+token))
             kw=dict(db_connect=db_connect,owner=owner.user_id,mode="study",collection=collection,
                     corpus=corpus,filename="systems.pdf",subject="운영체제",count=3)
             with patch("personal_pdf.call_json",side_effect=fake_chat) as gen, \

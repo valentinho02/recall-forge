@@ -47,6 +47,7 @@ const q={question_id:"q_physics",subject:"물리",question_text:String.raw`힘�
       assert.equal(req.postDataJSON().practice,true);
       assert.equal(req.postDataJSON().answer,String.raw`질량 (m = \frac{F}{a})`);
       data={verdict:"correct",reference_answer:"질량",reason:String.raw`F=ma 이므로 m = \frac{F}{a}`,feedback:String.raw`a = \frac{dv}{dt}`,practice:true,recorded:false};break;
+    case "/api/account/pdf-imports":data={jobs:[]};break;
     case "/api/personal":case "/api/scope/questions":data={questions:[]};break;
     default:throw Error("Unexpected route "+u.pathname);
     }
