@@ -30,6 +30,18 @@ class WholePdf(unittest.TestCase):
             self.assertIn("Recovered scan",doc.pages[12].text)
             self.assertIn("page 23",doc.pages[-1].text)
             self.assertTrue(all(p.readable for p in doc.pages))
+    def test_changed_number_retries_then_excludes(self):
+        with tempfile.TemporaryDirectory() as d, pymupdf.open() as pdf:
+            page=pdf.new_page()
+            page.insert_text((72,72),"The logical address is 4096 and its corresponding physical memory mapping is valid.")
+            path=Path(d)/"doc.pdf";pdf.save(path)
+            wrong={"elements":[{"page":1,"category":"paragraph","content":{"text":
+                "The logical address is 4097 and its corresponding physical memory mapping is valid."}}]}
+            with patch("pdf_reader_quality.parse_layout",return_value=wrong) as parse:
+                doc,info=read_full_pdf(path,"key")
+            self.assertEqual(parse.call_count,2)
+            self.assertFalse(doc.pages[0].readable)
+            self.assertEqual(info["reading_mismatch_pages"],[1])
     def test_invalid_page_mapping_rejected(self):
         with self.assertRaises(RuntimeError):
             unpack_layout({"elements":[{"page":0}]},[15])

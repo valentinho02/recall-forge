@@ -59,3 +59,18 @@ curl -fsS https://recallforge-study.duckdns.org/healthz
 - PDF 자동 출제에서 인식, 문제 생성·검수, 저장 단계의 진행률 확인.
 - 완료된 작업량을 단계별 가중치로 나타낸 예상 진행률이며, 남은 시간과 동일하지 않습니다.
 - 새로고침 시 같은 탭에서 진행 중 작업을 다시 조회합니다. 서버 재시작 시 진행 상태는 사라질 수 있습니다.
+
+## 5. 외부 PDF 자동 출제 업데이트 배포
+
+Mac에서 위 1번 명령으로 최신 코드를 받습니다. Lightsail에서 기존 DB 백업을 확인하고 브랜치를 pull한 뒤, API와 HTTPS 프록시를 함께 재생성해야 합니다(새 PDF 업로드 경로의 본문 한도 반영).
+
+```bash
+cd ~/recall-forge
+git status --short
+git pull --ff-only origin release/pwa-v2
+sudo docker compose --env-file .env.production -f compose.production.yml up -d --build --force-recreate app proxy
+sudo docker compose --env-file .env.production -f compose.production.yml ps
+curl --retry 6 --retry-delay 5 --retry-all-errors -fsS https://recallforge-study.duckdns.org/healthz
+```
+
+계정 설정에서 PDF 연동 토큰을 발급받습니다. 토큰을 저장소나 AI 채팅에 입력하지 않습니다. 사용법은 README_RELEASE.md의 외부 PDF 자동 등록 절을 참고하세요.

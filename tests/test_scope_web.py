@@ -118,7 +118,7 @@ class ScopeWeb(unittest.TestCase):
 
     def test_progress_bounds(self):
         self.assertEqual(scope_web.job_percentage("inspecting",0,0),0)
-        self.assertEqual(scope_web.job_percentage("generating",1,2),59)
+        self.assertEqual(scope_web.job_percentage("generating",1,2),71)
         self.assertEqual(scope_web.job_percentage("saving",100,100),99)
 
     def test_requires_explicit_consent(self):

@@ -146,6 +146,8 @@ def decrypt_key(user_id: str, token: str) -> str:
 def init_tables(conn) -> None:
     for sql in SCHEMA:
         conn.execute(sql)
+    from pdf_automation import init_automation
+    init_automation(conn)
 
 
 def create_account(conn, username: str, password: str, *, legacy_user: str | None = None) -> Account:

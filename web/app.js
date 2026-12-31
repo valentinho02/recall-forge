@@ -17,13 +17,33 @@ let keyRejected=false, keyVerified=false, dashboardRequest=0, dashboardWarning="
 let account=null, authMode="login", topics=[], catalog=[], chosenSubject="", chosenTopics=new Set(),
   questionLimit=10, practice=false, topicLoaded=false, topicLoading=false, topicRequest=0, topicLoadError="", authError="";
 function showAccountUI(){ $("authScreen").hidden=!!account; $("appShell").hidden=!account; $("mobileNav").hidden=!account; }
-function resetAccount(){photoList=[];photoLoaded=false;photoNotice="";discardList=[];discardLoaded=false;discardNotice=""; keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";scopeProgress=null;scopeJobId=null;statsNotice="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
+function resetAccount(){
+ importJobs=[];photoList=[];photoLoaded=false;photoNotice="";discardList=[];discardLoaded=false;discardNotice=""; keyRejected=false;keyVerified=false;dashboardRequest++;dashboardWarning="";personalQuestions=[];personalPreview=null;personalLoaded=false;personalNotice="";weakResult=null;scopeData=null;scopeSelected.clear();scopeResults=null;directResult=null;scopeQuestions=[];scopeLoaded=false;scopeNotice="";scopeTask="";scopeProgress=null;scopeJobId=null;statsNotice="";account=null;dashboard=null;session=null;topics=[];catalog=[];chosenTopics.clear();topicLoaded=false;topicLoading=false;topicRequest++;topicLoadError="";chosenSubject="";questionLimit=10;practice=false; }
 function authPage(){
  const register=authMode==="register";
  $("authScreen").innerHTML='<div class="auth-card"><div class="auth-brand"><span class="brand-mark">RF</span><strong>RecallForge</strong></div><h1>'+(register?"회원가입":"로그인")+'</h1><form id="authForm"><label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="32" minlength="3" autocapitalize="none" spellcheck="false"><label for="password">비밀번호</label><input id="password" type="password" name="password" autocomplete="'+(register?"new-password":"current-password")+'" required '+(register?'minlength="10"':'')+' maxlength="128">'+(register?'<p class="help">10자 이상 입력하세요.</p>':'')+notice(authError)+'<button class="primary auth-submit" '+(busy?"disabled":"")+' type="submit">'+(busy?"처리 중…":register?"가입하기":"로그인")+'</button></form><button class="text-link auth-switch" data-action="auth-switch">'+(register?"이미 계정이 있어요 · 로그인":"계정이 없나요? · 회원가입")+'</button></div>';
 }
+function pdfAutomationSettings(){
+ return '<article class="card account-card"><div class="card-header"><h2>외부 PDF 연동</h2></div>'+
+ '<p class="help">외부에서 생성한 PDF를 자동 등록합니다. 본인의 API 키로 문서 인식·문제 생성 비용이 발생합니다. 토큰은 PDF 등록 전용이며 90일 후 만료됩니다.</p>'+
+ '<div class="action-row"><button class="secondary" data-action="pdf-token-create" '+(!account.api_key_saved?"disabled":"")+'>연동 토큰 발급</button><button class="secondary" data-action="pdf-token-revoke">연동 해제</button></div>'+
+ '<p id="pdfTokenMessage" class="help"></p><input id="pdfTokenValue" class="field" readonly hidden autocomplete="off" spellcheck="false" aria-label="PDF 연동 토큰"><p class="help">토큰은 비밀번호처럼 보관하세요. 재발급하면 기존 토큰은 무효화됩니다.</p></article>';
+}
+async function updatePdfToken(create){
+ if(!confirm(create?"외부 서비스에 PDF 자동 등록 권한을 부여합니다. Upstage 비용이 발생하며 기존 연동 토큰은 폐기됩니다. 진행할까요?":"기존 자동 연동 토큰을 폐기할까요?"))return;
+ busy=true;
+ try{
+   const result=await api("account/pdf-token"+(create?"?confirmed=true":""),{method:create?"POST":"DELETE"});
+   if(route()!=="settings"||!account)return;
+   const input=$("pdfTokenValue");
+   input.value=create?result.token:"";input.hidden=!create;
+   $("pdfTokenMessage").textContent=create?"토큰을 복사해 연동 프로그램에 입력하세요. 이 화면을 벗어나면 다시 표시되지 않습니다.":"연동 토큰을 폐기했습니다.";
+   if(create){input.focus();input.select()}
+ }catch(e){if($("pdfTokenMessage"))$("pdfTokenMessage").textContent=e.message}
+ finally{busy=false}
+}
 function settingsPage(){
- return header("계정 설정")+'<article class="card account-card"><div class="card-header"><h2>휴대폰에 설치</h2></div><p class="help">iPhone: Safari 공유 메뉴 → 홈 화면에 추가 · Android: Chrome 메뉴 → 앱 설치 또는 홈 화면에 추가</p></article>'+'<article class="card account-card"><div class="card-header"><h2>사용자</h2><span class="pill">'+esc(account.username)+'</span></div><button class="secondary" data-action="logout">로그아웃</button></article><article class="card account-card"><div class="card-header"><h2>Upstage API 키</h2><span class="light-pill">'+(keyRejected?"인증 실패":keyVerified?"연결 확인됨":account.api_key_saved?"저장됨":"미등록")+'</span></div><p class="help">본인의 API 키로 PDF 분석, 문제 생성, 채점을 진행합니다. 키를 등록하거나 변경해 주세요. 저장만으로 키의 유효성이 확인되는 것은 아닙니다.</p>'+ (keyRejected?notice("Upstage 인증에 실패했습니다. 유효한 키를 다시 등록하세요."):"") +'<form id="keyForm"><label class="answer-label" for="apiKey">API 키</label><input id="apiKey" type="password" class="field" placeholder="'+(account.api_key_saved?"새 키 입력":"Upstage API 키 입력")+'" autocomplete="off" spellcheck="false" required minlength="10" maxlength="512"><div class="action-row"><button class="primary" '+(busy?"disabled":"")+' type="submit">키 저장</button>'+(account.api_key_saved?'<button class="secondary" type="button" data-action="delete-key">키 삭제</button>':'')+'</div></form>'+notice(error)+(session?'<div class="action-row"><button class="secondary" data-nav="study">복습으로 돌아가기</button></div>':"")+'</article>';
+ return header("계정 설정")+'<article class="card account-card"><div class="card-header"><h2>휴대폰에 설치</h2></div><p class="help">iPhone: Safari 공유 메뉴 → 홈 화면에 추가 · Android: Chrome 메뉴 → 앱 설치 또는 홈 화면에 추가</p></article>'+'<article class="card account-card"><div class="card-header"><h2>사용자</h2><span class="pill">'+esc(account.username)+'</span></div><button class="secondary" data-action="logout">로그아웃</button></article><article class="card account-card"><div class="card-header"><h2>Upstage API 키</h2><span class="light-pill">'+(keyRejected?"인증 실패":keyVerified?"연결 확인됨":account.api_key_saved?"저장됨":"미등록")+'</span></div><p class="help">본인의 API 키로 PDF 분석, 문제 생성, 채점을 진행합니다. 키를 등록하거나 변경해 주세요. 저장만으로 키의 유효성이 확인되는 것은 아닙니다.</p>'+ (keyRejected?notice("Upstage 인증에 실패했습니다. 유효한 키를 다시 등록하세요."):"") +'<form id="keyForm"><label class="answer-label" for="apiKey">API 키</label><input id="apiKey" type="password" class="field" placeholder="'+(account.api_key_saved?"새 키 입력":"Upstage API 키 입력")+'" autocomplete="off" spellcheck="false" required minlength="10" maxlength="512"><div class="action-row"><button class="primary" '+(busy?"disabled":"")+' type="submit">키 저장</button>'+(account.api_key_saved?'<button class="secondary" type="button" data-action="delete-key">키 삭제</button>':'')+'</div></form>'+notice(error)+(session?'<div class="action-row"><button class="secondary" data-nav="study">복습으로 돌아가기</button></div>':"")+'</article>'+pdfAutomationSettings();
 }
 function catalogSubjects(){
  // Older servers still return topic/stat rows. New servers include the entire
@@ -326,6 +346,8 @@ document.addEventListener("click",async e=>{
  case "start":case "pick":session=null;chosenSubject="";chosenTopics.clear();practice=false;topicLoaded=false;navigate("study");break;
  case "start-selected":startStudy(chosenSubject,"",[...chosenTopics],practice,questionLimit);break;
  case "reload-topics":topicLoaded=false;loadTopics();break;
+ case "pdf-token-create":await updatePdfToken(true);break;
+ case "pdf-token-revoke":await updatePdfToken(false);break;
  case "scope-reload":scopeLoaded=false;loadScopeQuestions();break;
  case "scope-generate":await generateScope();break;
  case "weak-generate":await generateWeak();break;
@@ -396,11 +418,26 @@ function setPdfJob(id){
 async function loadScopeQuestions(){
  if(!account||busy)return;
  if(savedPdfJob()){await resumeDirectPdf();return}
- if(scopeLoaded)return;
+ if(scopeLoaded){await refreshImportJobs();render();return}
  busy=true;render();
- try{scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true}
+ try{scopeQuestions=(await api("scope/questions")).questions;scopeLoaded=true;await refreshImportJobs()}
  catch(e){scopeNotice=e.message}
  finally{busy=false;render()}
+}
+let importJobs=[];
+async function refreshImportJobs(){
+ const owner=account;
+ try{
+   const result=await api("account/pdf-imports");
+   if(account===owner)importJobs=result.jobs||[];
+ }catch(e){if(account===owner)importJobs=[]}
+}
+function automationHistory(){
+ if(!importJobs.length)return "";
+ return '<article class="card"><div class="card-header"><h2>외부 PDF 등록 기록</h2></div>'+
+ importJobs.map(j=>'<div class="weak-item" style="display:block"><strong>'+esc(j.filename)+'</strong><p class="help">'+
+ esc(j.state==="ready"?(j.result?.created??0)+"개 문제 등록 완료":j.state==="running"?"처리 중 "+(j.progress_percent??0)+"%":j.message||"처리 중단")+'</p>'+
+ (j.result?.subject&&j.state==="ready"?'<button class="secondary" data-subject="'+esc(j.result.subject)+'">이 과목 복습</button>':"")+'</div>').join("")+'</article>';
 }
 function scopePage(){
  const mode=dashboard?.mode;
@@ -416,7 +453,7 @@ function scopePage(){
  '<p class="help">일반 PDF는 업로드한 내용 자체에서 출제합니다. 기존 변리사 자료집에서 관련 문제를 찾으려면 범위 분석을 선택하세요.</p>'+
  '<label class="answer-label" for="directSubject">과목 (선택)</label><input class="field" id="directSubject" maxlength="50" placeholder="비워 두면 자동 분류" '+(disabled?"disabled":"")+'>'+
  '<label class="answer-label" for="directCount">자동 출제 문제 수</label><select class="field" id="directCount" '+(disabled?"disabled":"")+'><option value="1">1개</option><option value="3">3개</option><option value="5">5개</option><option value="10">10개</option><option value="20" selected>20개</option><option value="30">30개</option><option value="50">50개</option><option value="75">75개</option><option value="100">100개</option></select>'+'<p class="help">원문 근거가 충분한 단답·서술형 문제를 출제합니다. 부족한 문항은 추가 생성·검수를 시도하며 실제 생성 수는 요청보다 적을 수 있습니다.</p>'+
- '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>PDF 전체를 Upstage로 전송하는 데 동의합니다. 문서 인식·출제·검수·임베딩 비용은 페이지, 텍스트 분량 및 요청 문제 수(추가 출제 포함)에 따라 발생합니다. 개인 자료로 추출 텍스트와 임베딩이 저장됩니다.</span></label>'+
+ '<label class="topic-option"><input id="pdfConsent" type="checkbox" required '+(disabled?"disabled":"")+'><span>PDF 전체를 Upstage로 전송하는 데 동의합니다. 문서 인식·임베딩·근거 검색·출제·검수 비용은 페이지, 텍스트 분량 및 요청 문제 수(추가 출제 포함)에 따라 발생합니다. 개인 자료로 추출 텍스트와 임베딩이 저장됩니다.</span></label>'+
  '<div class="action-row"><button class="primary" id="directGenerate" type="submit" '+(disabled?"disabled":"")+'>PDF에서 자동 출제</button><button class="secondary" id="legacyScope" type="submit" '+(disabled?"disabled":"")+'>범위 분석</button></div></form>'+status+'</article>';
  if(directResult){
    html+='<article class="card"><div class="card-header"><h2>자동 출제 결과</h2></div>'+
@@ -444,6 +481,7 @@ function scopePage(){
      scopeResults.warnings.map(w=>notice(w)).join("")+
      scopeResults.topics.map(t=>'<div class="weak-item"><div class="weak-details"><strong>'+esc(t.topic)+'</strong><small>'+esc(statusText[t.outcome]||t.outcome)+'</small></div></div>').join("")+'</article>';
  }
+ html+=automationHistory();
  html+='<article class="card"><div class="card-header"><h2>내 PDF 복습 문제</h2><button class="text-link" data-action="scope-reload" '+(busy?"disabled":"")+'>새로고침</button></div>'+
    (scopeQuestions.length?scopeQuestions.map(q=>'<article class="weak-item" style="display:block"><p><strong>'+esc(q.subject)+' · '+esc(q.scope_topic)+'</strong></p><p>'+mathText(q.question_text,q.subject,true)+'</p><p class="help">원문 '+esc(q.evidence_pages.join(", "))+'쪽 · '+esc(personalStatus(q))+'</p><div class="action-row">'+questionActions(q)+'</div></article>').join(""):notice("아직 PDF 범위에서 만든 문제가 없습니다."))+'</article>';
  return html;
@@ -480,7 +518,7 @@ async function waitDirectPdf(jobId){
    if(account!==owner)return null;
    if(job.state==="error"){setPdfJob(null);throw new Error(job.message)}
    if(job.state==="ready"){setPdfJob(null);scopeProgress=100;return job.result}
-   const stage={inspecting:"PDF 확인",reading:"문서 인식",classifying:"과목 분류·자료 준비",generating:"문제 생성 및 자동 검수",refilling:"부족한 문제 추가 출제 및 검수",embedding:"학습 자료 임베딩",saving:"문제 저장"}[job.stage]||"처리";
+   const stage={inspecting:"PDF 확인",reading:"문서 인식",classifying:"과목 분류·자료 준비",generating:"문제 생성 및 자동 검수",refilling:"부족한 문제 추가 출제 및 검수",embedding:"학습 자료 임베딩",retrieving:"관련 근거 검색",saving:"문제 저장"}[job.stage]||"처리";
    const amount=job.total?" · "+job.done+" / "+job.total+(job.stage==="reading"||job.stage==="inspecting"?"쪽":(job.stage==="generating"||job.stage==="refilling")?"단계":""):"";
    scopeTask=stage+amount+" 처리 중";
    if(Number.isFinite(job.progress_percent))scopeProgress=Math.max(scopeProgress??0,Math.min(99,Math.max(0,Math.floor(job.progress_percent))));

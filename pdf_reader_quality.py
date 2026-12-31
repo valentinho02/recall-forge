@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
-from collections import defaultdict
+from collections import defaultdict, Counter
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,28 @@ def damaged(text):
     return (not is_readable(text) or "\ufffd" in text
             or any(unicodedata.category(c) == "Co" for c in text)
             or text.count("(cid:") > 0)
+
+
+def native_agrees(native, parsed):
+    """Conservative completeness check (not a proof of semantic equivalence).
+    Ignore layout whitespace; compare native non-whitespace character inventory.
+    A clean digital layer is an independent signal, not an OCR ground truth.
+    """
+    def inventory(value):
+        return Counter(c for c in unicodedata.normalize("NFKC",value).casefold()
+                       if c.isalnum() or unicodedata.category(c) == "Sm")
+    baseline, observed = inventory(native), inventory(parsed)
+    n=sum(baseline.values())
+    if not n:
+        return False
+    intersection=sum((baseline & observed).values())
+    if intersection / n < .75 or intersection / max(1,sum(observed.values())) < .75:
+        return False
+    # Avoid accepting changed constants, dates or units merely because most
+    # of a page agrees. Compare digit runs after Unicode compatibility folding.
+    numbers=lambda value: Counter(re.findall(r"\d+(?:[.,]\d+)*",
+                                             unicodedata.normalize("NFKC",value)))
+    return numbers(native)==numbers(parsed)
 
 
 def parse_layout(key, pdf, force):
@@ -92,7 +115,8 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
             numbers = list(range(1, doc.page_count+1))
         pages, calls, forced, total = [], 0, 0, 0
         # Inspect native glyphs before paying for parsing; force OCR where broken.
-        risky = {}
+        risky, native_text = {}, {}
+        mismatched, ocr_only, checked, visual_pages = [], [], [], set()
         native_chars = 0
         progress("inspecting",0,len(numbers))
         for i,n in enumerate(numbers,1):
@@ -104,6 +128,7 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
             if native_chars > MAX_PDF_CHARS:
                 raise ValueError("문서의 텍스트가 너무 많습니다. 문서를 나눠 첨부하세요.")
             risky[n] = damaged(native)
+            native_text[n] = native
             progress("inspecting",i,len(numbers))
         groups = []
         for force in (False, True):
@@ -118,6 +143,28 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
             calls += 1
             forced += len(group) if force else 0
             texts = unpack_layout(result, group)
+            # Visual material is intentionally excluded. Compare text-only pages;
+            # never repair a missing equation or invent text from context.
+            visual = {group[e["page"]-1] for e in result["elements"]
+                      if e.get("category") in EXCLUDED}
+            visual_pages.update(group[e["page"]-1] for e in result["elements"]
+                                if e.get("category") in {"table","figure","chart","image"})
+            for n in group:
+                if risky[n]:
+                    ocr_only.append(n)
+                elif n not in visual:
+                    checked.append(n)
+                    if not native_agrees(native_text[n],texts[n]):
+                        with pymupdf.open() as retry:
+                            retry.insert_pdf(doc,from_page=n-1,to_page=n-1)
+                            second=unpack_layout(parse_layout(key,retry.tobytes(),True),[n])[n]
+                        calls+=1
+                        forced+=1
+                        if native_agrees(native_text[n],second) and not damaged(second):
+                            texts[n]=second
+                        else:
+                            mismatched.append(n)
+                            texts[n]=""
             for n in group:
                 value = texts[n]
                 total += len(value)
@@ -126,4 +173,6 @@ def read_full_pdf(path, key, *, page_spec="", progress=lambda *_: None):
                 pages.append(Page(n,value, is_readable(value) and not damaged(value)))
             progress("reading", len(pages), len(numbers))
         return Document(path.name,doc.page_count,sorted(pages,key=lambda p:p.number)), {
-            "parse_calls":calls,"ocr_pages":forced, "parsed_pages":len(numbers)}
+            "parse_calls":calls,"ocr_pages":forced, "parsed_pages":len(numbers),
+            "native_checked_pages":checked,"ocr_only_pages":ocr_only,
+            "reading_mismatch_pages":mismatched,"excluded_visual_pages":sorted(visual_pages)}

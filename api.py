@@ -87,7 +87,12 @@ async def local_only(request: Request, call_next):
         return JSONResponse({"detail": "다른 사이트의 요청은 허용하지 않습니다."}, status_code=403)
     origin = request.headers.get("origin")
     expected_origin = PUBLIC_ORIGIN if PRODUCTION else f"{request.url.scheme}://{request.headers.get('host')}"
-    if (origin and origin != expected_origin) or (PRODUCTION and request.method not in {"GET","HEAD","OPTIONS"} and origin != expected_origin):
+    # Only the dedicated machine upload route may omit Origin; it requires a
+    # scoped bearer token and never falls back to browser session cookies.
+    machine_upload = (request.method == "POST" and request.url.path == "/api/import/pdf"
+                      and not origin and not request.cookies and
+                      request.headers.get("authorization","").startswith("Bearer rf_pdf_"))
+    if (origin and origin != expected_origin) or (PRODUCTION and request.method not in {"GET","HEAD","OPTIONS"} and origin != expected_origin and not machine_upload):
         return JSONResponse({"detail": "허용하지 않는 요청 출처입니다."}, status_code=403)
     if not PRODUCTION and request.client and request.client.host not in {"127.0.0.1", "::1"}:
         return JSONResponse({"detail": "로컬 개발용 서버입니다."}, status_code=403)

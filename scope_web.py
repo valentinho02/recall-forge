@@ -6,6 +6,8 @@ Only the account's own key is used. Existing CLI modules remain unchanged.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
@@ -21,7 +23,9 @@ from scope_analyzer import SUBJECTS, extract_pdf, make_batches, analyze_scope
 from query_rewriter import build_retrieval_plan
 from rag_question_generator import select_topics, run_generation, list_assignments
 from question_refiner import model_from_env
-from personal_pdf import run_direct_pdf, MAX_QUESTIONS, DEFAULT_QUESTIONS, PDFInputError
+from personal_pdf import run_direct_pdf, MAX_QUESTIONS, DEFAULT_QUESTIONS, PDFInputError, safe_filename, safe_label
+from pdf_automation import (issue_token, revoke_token, machine_account, import_hash,
+    reserve_import, finish_import, get_import, recent_imports, JOB_RE)
 from pdf_reader_quality import read_full_pdf
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -36,7 +40,8 @@ MAX_CACHED = 32
 # come from completed real work; 100 is reserved for committed results.
 PROGRESS_STAGES = {
     "inspecting": (0, 5), "reading": (5, 40), "classifying": (40, 45),
-    "generating": (45, 73), "refilling": (73, 85), "embedding": (85, 96), "saving": (96, 99),
+    "embedding": (45, 55), "retrieving": (55, 60),
+    "generating": (60, 83), "refilling": (83, 96), "saving": (96, 99),
 }
 
 
@@ -113,6 +118,61 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
             return {k:v for k,v in job.items() if k not in ("owner","expires")}
 
 
+    def require_machine(request: Request):
+        with service_errors(),db_connect() as conn:
+            account=machine_account(conn,request.headers.get("authorization"))
+        if account is None:
+            raise HTTPException(401,"유효한 PDF 연동 토큰이 필요합니다.")
+        return account
+
+    @router.post("/api/account/pdf-token")
+    def create_pdf_token(confirmed: bool=Query(default=False),account: Account=Depends(require_account)):
+        if not confirmed:
+            raise HTTPException(400,"자동 PDF 전송 및 Upstage 비용에 동의해야 합니다.")
+        if not account.key_saved:
+            raise HTTPException(409,"Upstage API 키를 먼저 등록하세요.")
+        with service_errors(),db_connect() as conn:
+            token=issue_token(conn,account)
+        return {"token":token,"expires_in_days":90}
+
+    @router.delete("/api/account/pdf-token")
+    def delete_pdf_token(account: Account=Depends(require_account)):
+        with service_errors(),db_connect() as conn:
+            revoke_token(conn,account)
+        return {"revoked":True}
+
+    def import_status(row):
+        with jobs_lock:
+            live=jobs.get(row["job_id"])
+            if live and row["state"]=="running":
+                return {"job_id":row["job_id"],"filename":row["filename"],
+                        **{k:v for k,v in live.items() if k not in ("owner","expires")}}
+        payload={"job_id":row["job_id"],"filename":row["filename"],"state":row["state"]}
+        if row["state"]=="ready":
+            payload.update(progress_percent=100,result=row["result"])
+        elif row["state"]=="error":
+            payload.update(message=(row["result"] or {}).get("message","처리 실패"))
+        else:
+            # A restart may interrupt a paid job. Never silently resubmit it.
+            payload.update(state="interrupted",message="서버가 중단되었습니다. 복습 목록을 확인하세요. 자동 재전송하지 않습니다.")
+        return payload
+
+    @router.get("/api/import/jobs/{job_id}")
+    def machine_status(job_id: str,account: Account=Depends(require_machine)):
+        if not JOB_RE.fullmatch(job_id):
+            raise HTTPException(404,"연동 작업을 찾을 수 없습니다.")
+        with service_errors(),db_connect() as conn:
+            row=get_import(conn,account.user_id,job_id)
+        if not row:
+            raise HTTPException(404,"연동 작업을 찾을 수 없습니다.")
+        return import_status(row)
+
+    @router.get("/api/account/pdf-imports")
+    def import_history(account: Account=Depends(require_account)):
+        with service_errors(),db_connect() as conn:
+            rows=recent_imports(conn,account.user_id)
+        return {"jobs":[import_status(row) for row in rows]}
+
     def config():
         mode, collection = settings()
         # Study-mode drafts require per-learner human acceptance before review.
@@ -171,11 +231,21 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                     report = run_direct_pdf(client, document, db_connect=db_connect,
                         owner=account.user_id, mode=mode, collection=collection, corpus=corpus,
                         filename=filename, subject=subject, count=count,progress=progress)
-                    return {**report,**parsing}
+                    warnings=list(report.get("warnings",[]))
+                    if parsing.get("reading_mismatch_pages"):
+                        warnings.append("원본 텍스트와 재인식 결과의 불일치로 제외한 페이지: "+
+                                        ", ".join(map(str,parsing["reading_mismatch_pages"])))
+                    if parsing.get("ocr_only_pages"):
+                        warnings.append("OCR만 사용한 페이지는 원본 텍스트와 독립 대조할 수 없습니다: "+
+                                        ", ".join(map(str,parsing["ocr_only_pages"])))
+                    if parsing.get("excluded_visual_pages"):
+                        warnings.append("그림·표 자체에 의존하는 출제는 제외했습니다. 해당 페이지: "+
+                                        ", ".join(map(str,parsing["excluded_visual_pages"])))
+                    return {**report,**parsing,"warnings":warnings}
                 except PDFInputError as exc:
                     raise HTTPException(422, str(exc)) from None
 
-    async def upload(request, account, confirmed, runner, *args, background=False):
+    async def upload(request, account, confirmed, runner, *args, background=False, automation=None):
         if not confirmed:
             raise HTTPException(400, "PDF 전송 및 API 비용에 동의해야 합니다.")
         if not account.key_saved:
@@ -199,17 +269,27 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
             temp=TemporaryDirectory(prefix="recallforge_scope_")
             destination=Path(temp.name)/"upload.pdf"
             total=0
+            file_hash=hashlib.sha256()
             with destination.open("wb") as handle:
                 async for chunk in request.stream():
                     total+=len(chunk)
                     if total>MAX_BYTES:
                         raise HTTPException(413,"PDF는 최대 20MB까지 첨부할 수 있습니다.")
                     handle.write(chunk)
+                    file_hash.update(chunk)
             if not total:
                 raise HTTPException(422,"빈 PDF입니다.")
             if not background:
                 return await run_in_threadpool(runner,destination,*args)
             job_id=uuid4().hex
+            if automation:
+                collection,mode,filename,subject,count=automation
+                corpus,_=context(account,collection,need_key=False)
+                request_hash=import_hash(file_hash.hexdigest(),mode,collection,corpus,subject,count)
+                with service_errors(),db_connect() as conn:
+                    row,created=reserve_import(conn,account.user_id,job_id,request_hash,filename)
+                if not created:
+                    return {**import_status(row),"replayed":True}
             with jobs_lock:
                 for jid,j in list(jobs.items()):
                     if j["state"] in ("ready","error") and j["expires"]<monotonic():
@@ -229,11 +309,19 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
             def process():
                 try:
                     result=runner(destination,*args,progress=progress)
+                    if automation:
+                        with db_connect() as conn:
+                            finish_import(conn,account.user_id,job_id,"ready",result)
                     update_job(job_id,state="ready",stage="complete",progress_percent=100,result=result,expires=monotonic()+TTL)
-                except HTTPException as exc:
-                    update_job(job_id,state="error",message=str(exc.detail),expires=monotonic()+TTL)
-                except Exception:
-                    update_job(job_id,state="error",message="PDF 처리에 실패했습니다. 다시 시도하세요.",expires=monotonic()+TTL)
+                except Exception as exc:
+                    message=str(exc.detail) if isinstance(exc,HTTPException) else "PDF 처리에 실패했습니다. 복습 목록을 확인하세요."
+                    if automation:
+                        try:
+                            with db_connect() as conn:
+                                finish_import(conn,account.user_id,job_id,"error",{"message":message})
+                        except Exception:
+                            logging.getLogger("recallforge").error("PDF import receipt update failed")
+                    update_job(job_id,state="error",message=message,expires=monotonic()+TTL)
                 finally:
                     try:
                         temp.cleanup()
@@ -267,6 +355,23 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
         mode, collection = config()
         return await upload(request, account, confirmed, direct_file, pages, account,
                             collection, mode, filename, subject, count,background=background)
+
+    @router.post("/api/import/pdf",status_code=202)
+    async def machine_import(request: Request,
+                     filename: str=Query(default="학습자료.pdf",max_length=150),
+                     subject: str=Query(default="",max_length=50),
+                     count: int=Query(default=DEFAULT_QUESTIONS,ge=1,le=MAX_QUESTIONS),
+                     confirmed: bool=Query(default=False),
+                     account: Account=Depends(require_machine)):
+        mode,collection=config()
+        filename=safe_filename(filename)
+        try:
+            subject=safe_label(subject) if subject.strip() else ""
+        except PDFInputError as exc:
+            raise HTTPException(422,str(exc)) from None
+        return await upload(request,account,confirmed,direct_file,"",account,
+                            collection,mode,filename,subject,count,background=True,
+                            automation=(collection,mode,filename,subject,count))
 
     @router.get("/api/scope/questions")
     def questions(account: Account = Depends(require_account)):
