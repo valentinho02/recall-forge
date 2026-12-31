@@ -12,3 +12,4 @@ fsrs==6.3.4
 numpy>=1.26,<3
 python-dotenv>=1,<2
 Pillow>=11,<14
+mcp==1.29.0

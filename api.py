@@ -64,7 +64,10 @@ if PRODUCTION:
     hosts = [parsed.hostname]
 else:
     hosts = ["127.0.0.1", "localhost", "[::1]"]
-app = FastAPI(title="RecallForge", version="1.0.0-rc1",
+from recallforge_mcp import mcp_lifespan, MCPEndpoint
+from starlette.routing import Route
+mcp_services = {}
+app = FastAPI(lifespan=mcp_lifespan(mcp_services,hosts,PUBLIC_ORIGIN),title="RecallForge", version="1.0.0-rc1",
               docs_url=None if PRODUCTION else "/docs", redoc_url=None,
               openapi_url=None if PRODUCTION else "/openapi.json")
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
@@ -92,7 +95,8 @@ async def local_only(request: Request, call_next):
     machine_upload = (request.method == "POST" and request.url.path == "/api/import/pdf"
                       and not origin and not request.cookies and
                       request.headers.get("authorization","").startswith("Bearer rf_pdf_"))
-    if (origin and origin != expected_origin) or (PRODUCTION and request.method not in {"GET","HEAD","OPTIONS"} and origin != expected_origin and not machine_upload):
+    machine_mcp = (request.url.path == "/mcp" and not origin and not request.cookies)
+    if (origin and origin != expected_origin) or (PRODUCTION and request.method not in {"GET","HEAD","OPTIONS"} and origin != expected_origin and not (machine_upload or machine_mcp)):
         return JSONResponse({"detail": "허용하지 않는 요청 출처입니다."}, status_code=403)
     if not PRODUCTION and request.client and request.client.host not in {"127.0.0.1", "::1"}:
         return JSONResponse({"detail": "로컬 개발용 서버입니다."}, status_code=403)
@@ -107,7 +111,7 @@ async def local_only(request: Request, call_next):
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
     if request.url.path in {"/", "/index.html", "/app.js", "/math.js", "/styles.css", "/sw.js", "/manifest.webmanifest"}:
         response.headers["Cache-Control"] = "no-cache"
-    if request.url.path.startswith("/api/"):
+    if request.url.path.startswith("/api/") or request.url.path == "/mcp":
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -555,7 +559,7 @@ from scope_web import make_router
 app.include_router(make_router(require_account=require_account, settings=lambda: settings(),
     db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
     read_api_key=lambda c, a: read_api_key(c, a), user_upstage_client=lambda k: user_upstage_client(k),
-    service_errors=service_errors, paid_lock=grading_lock))
+    service_errors=service_errors, paid_lock=grading_lock, mcp_services=mcp_services))
 
 from personal_web import make_router as make_personal_router
 app.include_router(make_personal_router(require_account=require_account, settings=lambda: settings(),
@@ -568,6 +572,8 @@ app.include_router(make_photo_router(require_account=require_account, settings=l
     db_connect=lambda: db_connect(), active_corpus=lambda c, coll: active_corpus(c, coll),
     service_errors=service_errors, paid_lock=grading_lock,
     read_api_key=lambda c,a: read_api_key(c,a), user_upstage_client=lambda k: user_upstage_client(k)))
+
+app.router.routes.append(Route("/mcp",endpoint=MCPEndpoint(),methods=["GET","POST","DELETE"]))
 
 # Register the frontend last so /api and /docs match first.
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

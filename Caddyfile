@@ -7,6 +7,13 @@
         }
         reverse_proxy app:8000
     }
+    @mcp path /mcp
+    handle @mcp {
+        request_body {
+            max_size 1MiB
+        }
+        reverse_proxy app:8000
+    }
     handle {
         request_body {
             max_size 64KB

@@ -24,13 +24,14 @@ function authPage(){
  $("authScreen").innerHTML='<div class="auth-card"><div class="auth-brand"><span class="brand-mark">RF</span><strong>RecallForge</strong></div><h1>'+(register?"회원가입":"로그인")+'</h1><form id="authForm"><label for="username">아이디</label><input id="username" name="username" autocomplete="username" required maxlength="32" minlength="3" autocapitalize="none" spellcheck="false"><label for="password">비밀번호</label><input id="password" type="password" name="password" autocomplete="'+(register?"new-password":"current-password")+'" required '+(register?'minlength="10"':'')+' maxlength="128">'+(register?'<p class="help">10자 이상 입력하세요.</p>':'')+notice(authError)+'<button class="primary auth-submit" '+(busy?"disabled":"")+' type="submit">'+(busy?"처리 중…":register?"가입하기":"로그인")+'</button></form><button class="text-link auth-switch" data-action="auth-switch">'+(register?"이미 계정이 있어요 · 로그인":"계정이 없나요? · 회원가입")+'</button></div>';
 }
 function pdfAutomationSettings(){
- return '<article class="card account-card"><div class="card-header"><h2>외부 PDF 연동</h2></div>'+
- '<p class="help">외부에서 생성한 PDF를 자동 등록합니다. 본인의 API 키로 문서 인식·문제 생성 비용이 발생합니다. 토큰은 PDF 등록 전용이며 90일 후 만료됩니다.</p>'+
+ return '<article class="card account-card"><div class="card-header"><h2>MCP 연동</h2></div>'+
+ '<p class="help">Claude 또는 ChatGPT의 MCP 도구에서 작성한 학습 자료를 자동 등록합니다. 문제 생성에 본인의 Upstage API 키가 사용되며 토큰은 90일 후 만료됩니다.</p>'+
+ '<p class="help">서버 URL: <code>'+esc(location.origin+'/mcp')+'</code> · 인증: Bearer 연동 토큰</p>'+
  '<div class="action-row"><button class="secondary" data-action="pdf-token-create" '+(!account.api_key_saved?"disabled":"")+'>연동 토큰 발급</button><button class="secondary" data-action="pdf-token-revoke">연동 해제</button></div>'+
  '<p id="pdfTokenMessage" class="help"></p><input id="pdfTokenValue" class="field" readonly hidden autocomplete="off" spellcheck="false" aria-label="PDF 연동 토큰"><p class="help">토큰은 비밀번호처럼 보관하세요. 재발급하면 기존 토큰은 무효화됩니다.</p></article>';
 }
 async function updatePdfToken(create){
- if(!confirm(create?"외부 서비스에 PDF 자동 등록 권한을 부여합니다. Upstage 비용이 발생하며 기존 연동 토큰은 폐기됩니다. 진행할까요?":"기존 자동 연동 토큰을 폐기할까요?"))return;
+ if(!confirm(create?"외부 서비스에 학습 자료 자동 등록 권한을 부여합니다. Upstage 비용이 발생하며 기존 연동 토큰은 폐기됩니다. 진행할까요?":"기존 자동 연동 토큰을 폐기할까요?"))return;
  busy=true;
  try{
    const result=await api("account/pdf-token"+(create?"?confirmed=true":""),{method:create?"POST":"DELETE"});
@@ -434,7 +435,7 @@ async function refreshImportJobs(){
 }
 function automationHistory(){
  if(!importJobs.length)return "";
- return '<article class="card"><div class="card-header"><h2>외부 PDF 등록 기록</h2></div>'+
+ return '<article class="card"><div class="card-header"><h2>외부 자료 등록 기록</h2></div>'+
  importJobs.map(j=>'<div class="weak-item" style="display:block"><strong>'+esc(j.filename)+'</strong><p class="help">'+
  esc(j.state==="ready"?(j.result?.created??0)+"개 문제 등록 완료":j.state==="running"?"처리 중 "+(j.progress_percent??0)+"%":j.message||"처리 중단")+'</p>'+
  (j.result?.subject&&j.state==="ready"?'<button class="secondary" data-subject="'+esc(j.result.subject)+'">이 과목 복습</button>':"")+'</div>').join("")+'</article>';
@@ -482,8 +483,8 @@ function scopePage(){
      scopeResults.topics.map(t=>'<div class="weak-item"><div class="weak-details"><strong>'+esc(t.topic)+'</strong><small>'+esc(statusText[t.outcome]||t.outcome)+'</small></div></div>').join("")+'</article>';
  }
  html+=automationHistory();
- html+='<article class="card"><div class="card-header"><h2>내 PDF 복습 문제</h2><button class="text-link" data-action="scope-reload" '+(busy?"disabled":"")+'>새로고침</button></div>'+
-   (scopeQuestions.length?scopeQuestions.map(q=>'<article class="weak-item" style="display:block"><p><strong>'+esc(q.subject)+' · '+esc(q.scope_topic)+'</strong></p><p>'+mathText(q.question_text,q.subject,true)+'</p><p class="help">원문 '+esc(q.evidence_pages.join(", "))+'쪽 · '+esc(personalStatus(q))+'</p><div class="action-row">'+questionActions(q)+'</div></article>').join(""):notice("아직 PDF 범위에서 만든 문제가 없습니다."))+'</article>';
+ html+='<article class="card"><div class="card-header"><h2>내 자료 복습 문제</h2><button class="text-link" data-action="scope-reload" '+(busy?"disabled":"")+'>새로고침</button></div>'+
+   (scopeQuestions.length?scopeQuestions.map(q=>'<article class="weak-item" style="display:block"><p><strong>'+esc(q.subject)+' · '+esc(q.scope_topic)+'</strong></p><p>'+mathText(q.question_text,q.subject,true)+'</p><p class="help">원문 '+esc(q.evidence_pages.join(", "))+(q.source?.endsWith(".md")?"구간":"쪽")+' · '+esc(personalStatus(q))+'</p><div class="action-row">'+questionActions(q)+'</div></article>').join(""):notice("아직 등록된 자료의 문제가 없습니다."))+'</article>';
  return html;
 }
 function updateScopeControls(){
@@ -511,7 +512,7 @@ async function waitDirectPdf(jobId){
    let job;
    try{job=await api("scope/jobs/"+encodeURIComponent(jobId),{timeoutMs:15000})}
    catch(e){
-     if(e.status===404){setPdfJob(null);throw new Error("처리 상태가 만료되었습니다. 내 PDF 복습 문제를 확인하세요.")}
+     if(e.status===404){setPdfJob(null);throw new Error("처리 상태가 만료되었습니다. 내 자료 복습 문제를 확인하세요.")}
      // Keep the ID for retry rather than uploading and charging again.
      throw new Error("진행 상태를 확인하지 못했습니다. 진행률 다시 확인 버튼을 눌러 주세요.");
    }
@@ -601,7 +602,7 @@ function personalPage(){
    const q=personalPreview;
    return html+'<article class="card study-card"><button class="text-link" data-action="personal-back">← 목록으로</button>'+
     '<p class="subject-label">'+esc(q.subject)+'</p><h2 class="question">'+mathText(q.question_text,q.subject,true)+'</h2>'+
-    '<div class="feedback"><h3>모범답안</h3><p>'+mathText(q.answer,q.subject)+'</p><h3>원문 근거 · '+esc(q.source)+' '+esc(q.evidence_pages.join(", "))+'쪽</h3><p style="white-space:pre-wrap">'+mathText(q.evidence,q.subject)+'</p></div>'+
+    '<div class="feedback"><h3>모범답안</h3><p>'+mathText(q.answer,q.subject)+'</p><h3>원문 근거 · '+esc(q.source)+' '+esc(q.evidence_pages.join(", "))+(q.source?.endsWith(".md")?"구간":"쪽")+'</h3><p style="white-space:pre-wrap">'+mathText(q.evidence,q.subject)+'</p></div>'+
     notice(q.source_ok?"원문과 정답·조건·예외를 직접 확인하세요. 승인은 내 학습에만 적용됩니다.":"원문 검증 실패: 승인할 수 없습니다.")+
     '<div class="action-row"><button class="secondary" data-action="personal-reject" '+(busy?"disabled":"")+'>내 학습에서 제외</button><button class="primary" data-action="personal-approve" '+(busy||!q.source_ok?"disabled":"")+'>확인 후 승인</button></div></article>';
  }

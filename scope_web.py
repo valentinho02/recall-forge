@@ -27,6 +27,7 @@ from personal_pdf import run_direct_pdf, MAX_QUESTIONS, DEFAULT_QUESTIONS, PDFIn
 from pdf_automation import (issue_token, revoke_token, machine_account, import_hash,
     reserve_import, finish_import, get_import, recent_imports, JOB_RE)
 from pdf_reader_quality import read_full_pdf
+from markdown_source import make_document
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 150
@@ -98,7 +99,7 @@ class ScopeCache:
 
 
 def make_router(*, require_account, settings, db_connect, active_corpus,
-                read_api_key, user_upstage_client, service_errors, paid_lock):
+                read_api_key, user_upstage_client, service_errors, paid_lock, mcp_services=None):
     router = APIRouter()
     cache = ScopeCache()
     jobs = {}
@@ -122,7 +123,7 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
         with service_errors(),db_connect() as conn:
             account=machine_account(conn,request.headers.get("authorization"))
         if account is None:
-            raise HTTPException(401,"유효한 PDF 연동 토큰이 필요합니다.")
+            raise HTTPException(401,"유효한 연동 토큰이 필요합니다.")
         return account
 
     @router.post("/api/account/pdf-token")
@@ -245,6 +246,56 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                 except PDFInputError as exc:
                     raise HTTPException(422, str(exc)) from None
 
+    def start_job(account,runner,args,*,automation=None,file_digest=None,cleanup=lambda:None):
+        job_id=uuid4().hex
+        if automation:
+            collection,mode,filename,subject,count=automation
+            corpus,_=context(account,collection,need_key=False)
+            request_hash=import_hash(file_digest,mode,collection,corpus,subject,count)
+            with service_errors(),db_connect() as conn:
+                row,created=reserve_import(conn,account.user_id,job_id,request_hash,filename)
+            if not created:
+                return {**import_status(row),"replayed":True},False
+        with jobs_lock:
+            for jid,j in list(jobs.items()):
+                if j["state"] in ("ready","error") and j["expires"]<monotonic():
+                    del jobs[jid]
+            while len(jobs)>=MAX_CACHED:
+                del jobs[min(jobs,key=lambda k:jobs[k]["expires"])]
+            jobs[job_id]={"owner":account.user_id,"state":"running","stage":"inspecting",
+                "done":0,"total":0,"progress_percent":0,"expires":monotonic()+TTL}
+        def progress(stage,done,total):
+            with jobs_lock:
+                job=jobs[job_id]
+                # No retrograde movement if an implementation reports
+                # the same/earlier phase twice.
+                percent=job_percentage(stage,done,total)
+                if percent>=job["progress_percent"]:
+                    job.update(stage=stage,done=done,total=total,progress_percent=percent)
+        def process():
+            try:
+                result=runner(*args,progress=progress)
+                if automation:
+                    with db_connect() as conn:
+                        finish_import(conn,account.user_id,job_id,"ready",result)
+                update_job(job_id,state="ready",stage="complete",progress_percent=100,result=result,expires=monotonic()+TTL)
+            except Exception as exc:
+                message=str(exc.detail) if isinstance(exc,HTTPException) else "자료 처리에 실패했습니다. 복습 목록을 확인하세요."
+                if automation:
+                    try:
+                        with db_connect() as conn:
+                            finish_import(conn,account.user_id,job_id,"error",{"message":message})
+                    except Exception:
+                        logging.getLogger("recallforge").error("Import receipt update failed")
+                update_job(job_id,state="error",message=message,expires=monotonic()+TTL)
+            finally:
+                try:
+                    cleanup()
+                finally:
+                    paid_lock.release()
+        Thread(target=process,daemon=True).start()
+        return {"job_id":job_id,"state":"running","progress_percent":0},True
+
     async def upload(request, account, confirmed, runner, *args, background=False, automation=None):
         if not confirmed:
             raise HTTPException(400, "PDF 전송 및 API 비용에 동의해야 합니다.")
@@ -281,55 +332,9 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
                 raise HTTPException(422,"빈 PDF입니다.")
             if not background:
                 return await run_in_threadpool(runner,destination,*args)
-            job_id=uuid4().hex
-            if automation:
-                collection,mode,filename,subject,count=automation
-                corpus,_=context(account,collection,need_key=False)
-                request_hash=import_hash(file_hash.hexdigest(),mode,collection,corpus,subject,count)
-                with service_errors(),db_connect() as conn:
-                    row,created=reserve_import(conn,account.user_id,job_id,request_hash,filename)
-                if not created:
-                    return {**import_status(row),"replayed":True}
-            with jobs_lock:
-                for jid,j in list(jobs.items()):
-                    if j["state"] in ("ready","error") and j["expires"]<monotonic():
-                        del jobs[jid]
-                while len(jobs)>=MAX_CACHED:
-                    del jobs[min(jobs,key=lambda k:jobs[k]["expires"])]
-                jobs[job_id]={"owner":account.user_id,"state":"running","stage":"inspecting",
-                    "done":0,"total":0,"progress_percent":0,"expires":monotonic()+TTL}
-            def progress(stage,done,total):
-                with jobs_lock:
-                    job=jobs[job_id]
-                    # No retrograde movement if an implementation reports
-                    # the same/earlier phase twice.
-                    percent=job_percentage(stage,done,total)
-                    if percent>=job["progress_percent"]:
-                        job.update(stage=stage,done=done,total=total,progress_percent=percent)
-            def process():
-                try:
-                    result=runner(destination,*args,progress=progress)
-                    if automation:
-                        with db_connect() as conn:
-                            finish_import(conn,account.user_id,job_id,"ready",result)
-                    update_job(job_id,state="ready",stage="complete",progress_percent=100,result=result,expires=monotonic()+TTL)
-                except Exception as exc:
-                    message=str(exc.detail) if isinstance(exc,HTTPException) else "PDF 처리에 실패했습니다. 복습 목록을 확인하세요."
-                    if automation:
-                        try:
-                            with db_connect() as conn:
-                                finish_import(conn,account.user_id,job_id,"error",{"message":message})
-                        except Exception:
-                            logging.getLogger("recallforge").error("PDF import receipt update failed")
-                    update_job(job_id,state="error",message=message,expires=monotonic()+TTL)
-                finally:
-                    try:
-                        temp.cleanup()
-                    finally:
-                        paid_lock.release()
-            Thread(target=process,daemon=True).start()
-            handed_off=True
-            return {"job_id":job_id,"state":"running","progress_percent":0}
+            payload,handed_off=start_job(account,runner,(destination,*args),
+                automation=automation,file_digest=file_hash.hexdigest(),cleanup=temp.cleanup)
+            return payload
         finally:
             if not handed_off:
                 try:
@@ -372,6 +377,47 @@ def make_router(*, require_account, settings, db_connect, active_corpus,
         return await upload(request,account,confirmed,direct_file,"",account,
                             collection,mode,filename,subject,count,background=True,
                             automation=(collection,mode,filename,subject,count))
+
+    def direct_markdown(document, account, collection, mode, subject, count, progress):
+        with service_errors():
+            corpus,key=context(account,collection)
+            progress("reading",1,1)
+            with user_upstage_client(key) as client:
+                try:
+                    report=run_direct_pdf(client,document,db_connect=db_connect,
+                        owner=account.user_id,mode=mode,collection=collection,corpus=corpus,
+                        filename=document.filename,subject=subject,count=count,progress=progress)
+                except PDFInputError as exc:
+                    raise HTTPException(422,str(exc)) from None
+            return {**report,"source_kind":"markdown","sections":len(document.pages)}
+
+    def submit_markdown(account,title,markdown,subject,count,confirmed):
+        if confirmed is not True:
+            raise HTTPException(400,"자료 전송 및 Upstage 비용에 명시적으로 동의해야 합니다.")
+        if not account.key_saved:
+            raise HTTPException(409,"Upstage API 키를 먼저 등록하세요.")
+        try:
+            document,digest=make_document(title,markdown)
+            subject=safe_label(subject) if subject.strip() else ""
+        except PDFInputError as exc:
+            raise HTTPException(422,str(exc)) from None
+        if not 1<=count<=MAX_QUESTIONS:
+            raise HTTPException(422,"문제 수는 1~100개입니다.")
+        mode,collection=config()
+        if not paid_lock.acquire(blocking=False):
+            raise HTTPException(409,"다른 분석 또는 채점이 진행 중입니다. 잠시 후 시도하세요.")
+        handed_off=False
+        try:
+            payload,handed_off=start_job(account,direct_markdown,
+                (document,account,collection,mode,subject,count),
+                automation=(collection,mode,document.filename,subject,count),file_digest=digest)
+            return payload
+        finally:
+            if not handed_off:
+                paid_lock.release()
+
+    if mcp_services is not None:
+        mcp_services.update(authenticate=require_machine,submit=submit_markdown,status=machine_status)
 
     @router.get("/api/scope/questions")
     def questions(account: Account = Depends(require_account)):

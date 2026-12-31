@@ -282,3 +282,52 @@ class PrivatePdfDatabase(unittest.TestCase):
             self.assertEqual(a.get("/api/queue?subject=운영체제").json()["questions"][0]["question_id"],qid)
             self.assertEqual(b.get("/api/queue?subject=운영체제").json()["questions"],[])
             self.assertNotEqual(b.get(f"/api/personal/{qid}/preview").status_code,200)
+
+            # Real FastAPI /mcp -> token -> background worker -> pgvector -> study queue.
+            # Model responses are controlled fixtures; the database and protocol are real.
+            from accounts import save_api_key
+            from time import sleep
+            with db_connect() as conn:
+                save_api_key(conn,other,"fixture-api-key-only")
+                token=issue_token(conn,other)
+                owner_token=issue_token(conn,owner)
+            headers={"Authorization":"Bearer "+token,"Accept":"application/json, text/event-stream"}
+            with patch.object(api,"user_upstage_client",return_value=nullcontext(None)), \
+                 patch("personal_pdf.call_json",side_effect=fake_chat) as model, \
+                 patch("personal_pdf.vectorize",return_value=(vector.reshape(1,-1),{"requests":1})), \
+                 TestClient(api.app,base_url="http://127.0.0.1:8000",client=("127.0.0.1",50000)) as mcp:
+                def rpc(method,params,head=headers):
+                    response=mcp.post("/mcp",headers=head,json={"jsonrpc":"2.0","id":1,"method":method,"params":params})
+                    self.assertEqual(response.status_code,200,response.text)
+                    return response.json()["result"]
+                rpc("initialize",{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}})
+                args={"title":"Original notes","markdown":"# Virtual memory\n"+TEXT,"subject":"운영체제","count":1,"confirmed":True}
+                rejected=rpc("tools/call",{"name":"generate_questions","arguments":{**args,"confirmed":False}})
+                self.assertTrue(rejected["isError"]);self.assertEqual(model.call_count,0)
+                submitted=rpc("tools/call",{"name":"generate_questions","arguments":args})
+                self.assertFalse(submitted.get("isError",False),submitted)
+                job=submitted["structuredContent"]["job_id"]
+                for _ in range(150):
+                    progress=rpc("tools/call",{"name":"get_progress","arguments":{"job_id":job}})["structuredContent"]
+                    if progress["state"]!="running":break
+                    sleep(.05)
+                self.assertEqual(progress["state"],"ready",progress)
+                self.assertEqual(progress["result"]["created"],1)
+                self.assertEqual(progress["result"]["source_kind"],"markdown")
+                # Wait for worker lock release (receipt commit precedes lock release).
+                for _ in range(100):
+                    if not api.grading_lock.locked():break
+                    sleep(.01)
+                calls=model.call_count
+                replay=rpc("tools/call",{"name":"generate_questions","arguments":args})["structuredContent"]
+                self.assertTrue(replay["replayed"]);self.assertEqual(replay["job_id"],job)
+                self.assertEqual(model.call_count,calls)
+                denied=rpc("tools/call",{"name":"get_progress","arguments":{"job_id":job}},
+                    {**headers,"Authorization":"Bearer "+owner_token})
+                self.assertTrue(denied["isError"])
+                with db_connect() as conn:
+                    revoke_token(conn,other)
+                    cards=read_cards(conn,collection,corpus,other.user_id,"study")
+                    self.assertEqual(len(cards),1)
+                    self.assertEqual(cards[0]["question_id"],progress["result"]["questions"][0]["question_id"])
+                self.assertEqual(mcp.post("/mcp",headers=headers,json={}).status_code,401)

@@ -514,7 +514,7 @@ def run_generation(client,plan: dict,topics: list[dict],user: str,mode: str,mode
 
 def list_assignments(conn,collection,corpus,user,mode,limit):
     return conn.execute("""SELECT a.topic_id,a.scope_topic,a.scope_pages,
-                q.question_id,q.subject,q.question_text,q.review_status,q.evidence_pages,q.question_scope,
+                q.question_id,q.subject,q.question_text,q.review_status,q.evidence_pages,q.question_scope,c.source,
                 d.decision AS personal_review_status
         FROM recallforge.scope_question_assignments a JOIN recallforge.questions q
             ON q.question_id=a.question_id AND q.collection=a.collection AND q.corpus_id=a.corpus_id

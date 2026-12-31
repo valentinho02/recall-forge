@@ -74,3 +74,6 @@ curl --retry 6 --retry-delay 5 --retry-all-errors -fsS https://recallforge-study
 ```
 
 계정 설정에서 PDF 연동 토큰을 발급받습니다. 토큰을 저장소나 AI 채팅에 입력하지 않습니다. 사용법은 README_RELEASE.md의 외부 PDF 자동 등록 절을 참고하세요.
+
+## MCP 연동
+MCP 설정 및 안전한 토큰 입력, Claude/로컬 MCP 클라이언트 사용법은 [MCP_SETUP.md](MCP_SETUP.md)를 참고하세요.
