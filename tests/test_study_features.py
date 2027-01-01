@@ -1,12 +1,14 @@
 """Quiz state machine, strict dictation, account-bound rubrics and resume checks."""
 import os
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from random import Random
 from unittest.mock import patch
 from uuid import uuid4
 from pydantic import ValidationError
 from study_alarm import (AlarmQuestion, AlarmAnswer, Subscription, advance_alarm, exact_match,
-                         public_alarm, public_vapid, utcnow, validate_endpoint)
+                         public_alarm, public_vapid, utcnow, validate_endpoint,
+                         AlarmCreate, next_alarm_time, build_quiz)
 from study_preferences import validate_keywords, validate_snapshot
 from review_scheduler import choose_rating
 
@@ -26,7 +28,9 @@ class StudyFeatures(unittest.TestCase):
 
     def test_no_answer_before_due_or_before_wrong(self):
         now=utcnow()
-        row=dict(alarm_id=uuid4(),due_at=now+timedelta(seconds=1),questions=Q,cursor=0,phase="choice",subscription=None)
+        row=dict(alarm_id=uuid4(),occurrence_id=uuid4(),due_at=now+timedelta(seconds=1),questions=Q,cursor=0,
+                 phase="choice",subscription=None,enabled=True,label="아침",hour=7,minute=0,timezone_name="Asia/Seoul",
+                 weekdays=[0,1,2,3,4],subject="",question_count=2,last_notice=None,legacy=False)
         self.assertNotIn("question",public_alarm(row,now))
         row["due_at"]=now
         self.assertNotIn("correct_text",public_alarm(row,now))
@@ -43,7 +47,7 @@ class StudyFeatures(unittest.TestCase):
         with self.assertRaises(ValidationError):
             AlarmQuestion(prompt="Q",options=["A","B"],answer_index=3)
         with self.assertRaises(ValidationError):
-            AlarmAnswer(alarm_id=uuid4(),index=0,choice=1,transcription="test")
+            AlarmAnswer(alarm_id=uuid4(),occurrence_id=uuid4(),index=0,choice=1,transcription="test")
         for endpoint in ("http://fcm.googleapis.com/a","https://127.0.0.1/a",
                          "https://fcm.googleapis.com.evil.example/a","https://fcm.googleapis.com:9443/a",
                          "https://user@fcm.googleapis.com/a"):
@@ -52,6 +56,38 @@ class StudyFeatures(unittest.TestCase):
         self.assertEqual(validate_endpoint("https://web.push.apple.com/a"),"https://web.push.apple.com/a")
         with self.assertRaises(ValidationError):
             Subscription(endpoint="https://fcm.googleapis.com/a",keys={"auth":"x","p256dh":"x"})
+
+    def test_wall_clock_repeat_and_one_shot(self):
+        # Monday 06:00 KST: choose today's 07:00; after it choose tomorrow / next selected day.
+        now=datetime(2027,1,3,21,tzinfo=timezone.utc)
+        today=datetime(2027,1,3,22,tzinfo=timezone.utc)
+        self.assertEqual(next_alarm_time(now,7,0,"Asia/Seoul",[]),today)
+        self.assertEqual(next_alarm_time(today,7,0,"Asia/Seoul",[]),today+timedelta(days=1))
+        self.assertEqual(next_alarm_time(today,7,0,"Asia/Seoul",[0,2]),today+timedelta(days=2))
+        self.assertEqual(next_alarm_time(today,7,0,"Asia/Seoul",[0]),today+timedelta(days=7))
+        self.assertEqual(AlarmCreate(hour=7,minute=0).question_count,1)
+        for invalid in ({"hour":24},{"weekdays":[0,0]},{"weekdays":[True]},{"weekdays":[7]},
+                        {"timezone_name":"bad-zone"},{"questions":Q}):
+            with self.assertRaises(ValidationError):
+                AlarmCreate(**({"hour":7,"minute":0}|invalid))
+
+    def test_easy_automatic_choices(self):
+        def card(i,answer,difficulty="easy",subject="특허법",**extra):
+            return dict(question_id=str(i),question_text="용어 "+str(i)+"의 의미는 ____이다.",answer=answer,
+                        subject=subject,difficulty=difficulty,question_type="cloze",evidence=answer,**extra)
+        rows=[card(1,"자연법칙",last_verdict="correct"),card(2,"창작성"),card(3,"특허권자","medium"),
+              card(4,"선출원주의","hard"),card(5,"가속도",subject="물리"),
+              card(6,"자연 법칙"),card(7,"법률효과","easy",subject="민법")]
+        quiz=build_quiz(rows,"특허법",1,Random(7))
+        self.assertEqual(len(quiz),1)
+        q=quiz[0]
+        self.assertEqual(q["question_id"],"1")
+        self.assertEqual(q["options"][q["answer_index"]],"자연법칙")
+        self.assertEqual(len(q["options"]),4)
+        self.assertNotIn("자연 법칙",q["options"])
+        self.assertEqual(build_quiz([rows[0]],"",1),[])
+        self.assertEqual(build_quiz(rows,"화학",1),[])
+        self.assertNotIn("4",{q["question_id"] for q in build_quiz(rows,"특허법",10,Random(9))})
 
     def test_stable_vapid_public_key(self):
         with patch.dict(os.environ,{"RECALLFORGE_MASTER_KEY":"fixture-only-secret"}):

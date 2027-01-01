@@ -6,8 +6,10 @@ const root=path.resolve(__dirname,"../web"),V="a".repeat(64);
 const cards=[0,1].map(i=>({question_id:"q_"+i,subject:"특허법",question_text:"문제 "+(i+1)+"의 핵심은 ____.",question_status:"approved",queue_type:"new",difficulty:"medium",question_version:V}));
 const catalog=[{subject:"특허법",total:2,new:2,due:0,future:0,chunks:2,generated:2,eligible_chunks:2}];
 const stats={due_reviews:0,new:2,review_count:0,accuracy:null,available_questions:2,subjects:[{subject:"특허법",available_questions:2,new:2,due_reviews:0,accuracy:null}]};
-let checkpoint=null,revision=0,alarm=null,pushKey=null,keys=[],reviewCalls=0,storedAlarmQuestions=[];
-const publicAlarm=()=>alarm?{...alarm,question:alarm.active?{prompt:storedAlarmQuestions[alarm.index].prompt,options:storedAlarmQuestions[alarm.index].options}:undefined,correct_text:alarm.active&&alarm.phase==="transcribe"?storedAlarmQuestions[alarm.index].options[storedAlarmQuestions[alarm.index].answer_index]:undefined}:null;
+let checkpoint=null,revision=0,alarms=[],pushKey=null,keys=[],reviewCalls=0,nextId=0;
+const storedQuestion={prompt:"정의의 핵심은?",options:["자연법칙, 기술적 사상","오답","틀린 답","다른 답"],subject:"특허법",answer_index:0};
+const publicAlarm=a=>({...a,question:a.active?{prompt:storedQuestion.prompt,options:storedQuestion.options,subject:storedQuestion.subject}:undefined,correct_text:a.active&&a.phase==="transcribe"?storedQuestion.options[storedQuestion.answer_index]:undefined});
+const makeAlarm=b=>({...b,alarm_id:"fixture-"+(++nextId),phase:"scheduled",enabled:true,active:false,index:0,total:b.question_count,due_at:new Date(Date.now()+3600000).toISOString(),push_enabled:false,legacy:false,last_notice:null});
 (async()=>{
  const server=http.createServer((req,res)=>{
    const url=new URL(req.url,"http://localhost");
@@ -40,17 +42,27 @@ const publicAlarm=()=>alarm?{...alarm,question:alarm.active?{prompt:storedAlarmQ
          if(method==="PUT"){keys=req.postDataJSON().keywords;assert.deepEqual(keys,["자연법칙","기술적 사상","창작","고도"])}
          data={keywords:keys};break;
        case "/api/alarm":
-         if(method==="PUT"){
-           const b=req.postDataJSON();storedAlarmQuestions=b.questions;alarm={alarm_id:"fixture-alarm",phase:"choice",active:false,index:0,total:b.questions.length,due_at:b.due_at,push_enabled:false};
-         }data={alarm:publicAlarm(),push_key:pushKey};break;
+         if(method==="POST"){
+           const b=req.postDataJSON();assert(!("questions" in b));assert.equal(b.question_count,1);
+           const a=makeAlarm(b);alarms.push(a);data={alarm:publicAlarm(a)};
+         }else data={alarms:alarms.map(publicAlarm),push_key:pushKey};break;
        case "/api/alarm/answer":{
-         const b=req.postDataJSON(),q=storedAlarmQuestions[alarm.index];
+         const b=req.postDataJSON(),alarm=alarms.find(a=>a.alarm_id===b.alarm_id),q=storedQuestion;
+         assert.equal(b.occurrence_id,alarm.occurrence_id);let completed=false;
          if(alarm.phase==="choice"&&b.choice!==q.answer_index)alarm.phase="transcribe";
          else if(alarm.phase==="choice"||b.transcription===q.options[q.answer_index]){
-           alarm.index++;alarm.phase=alarm.index===alarm.total?"completed":"choice";alarm.active=alarm.phase!=="completed";
+           alarm.index++;completed=alarm.index===alarm.total;
+           if(completed){alarm.phase=alarm.weekdays.length?"scheduled":"completed";alarm.enabled=!!alarm.weekdays.length;alarm.active=false;alarm.index=0;alarm.due_at=new Date(Date.now()+86400000).toISOString()}
          }
-         data={alarm:publicAlarm()};break;}
-       default:throw Error("unexpected API "+u.pathname);
+         data={alarm:publicAlarm(alarm),completed};break;}
+       default:{
+         const a=alarms.find(a=>u.pathname==="/api/alarm/"+a.alarm_id);
+         if(!a)throw Error("unexpected API "+u.pathname);
+         if(method==="PUT"){Object.assign(a,req.postDataJSON());data={alarm:publicAlarm(a)}}
+         else if(method==="PATCH"){a.enabled=req.postDataJSON().enabled;a.phase=a.enabled?"scheduled":"disabled";data={alarm:publicAlarm(a)}}
+         else if(method==="DELETE"){alarms=alarms.filter(x=>x!==a);data={deleted:true}}
+         else throw Error("unexpected method "+method);
+       }
      }
      await route.fulfill({json:data});
    });
@@ -79,12 +91,29 @@ const publicAlarm=()=>alarm?{...alarm,question:alarm.active?{prompt:storedAlarmQ
    assert.equal(reviewCalls,1);
    await page.locator('[data-nav="alarm"]:visible').first().click();
    await page.locator("#alarmSetup").waitFor();
-   await page.locator('[name="prompt0"]').fill("정의의 핵심은?");
-   for(const [i,value] of ["자연법칙, 기술적 사상","오답","틀린 답","다른 답"].entries())await page.locator('[name="option0-'+i+'"]').fill(value);
-   await page.getByRole("button",{name:"알람 예약",exact:true}).click();
-   await page.getByRole("heading",{name:"예약 완료",exact:true}).waitFor();
+   assert.equal(await page.locator("#alarmTime").inputValue(),"07:00");
+   assert.equal(await page.locator("#alarmCount").inputValue(),"1");
+   assert.equal(await page.locator('[name="prompt0"]').count(),0);
+   await page.locator("#alarmSubject").selectOption("특허법");
+   await page.getByRole("button",{name:"평일",exact:true}).click();
+   await page.getByRole("button",{name:"알람 저장",exact:true}).click();
+   await page.locator(".alarm-list-item").waitFor();
+   const alarm=alarms[0];assert.deepEqual(alarm.weekdays,[0,1,2,3,4]);assert.equal(alarm.subject,"특허법");
+   await page.getByRole("button",{name:"+ 알람 추가",exact:true}).click();
+   await page.locator("#alarmTime").fill("08:00");
+   await page.getByRole("button",{name:"알람 저장",exact:true}).click();
+   await page.waitForFunction(()=>document.querySelectorAll(".alarm-list-item").length===2);
+   const second=page.locator(".alarm-list-item").nth(1);
+   await second.getByRole("switch").click();
+   await page.waitForFunction(()=>document.querySelectorAll(".alarm-list-item")[1].querySelector('[role="switch"]').getAttribute("aria-checked")==="false");
+   await second.getByRole("button",{name:"편집",exact:true}).click();
+   await page.locator("#alarmTime").fill("09:00");
+   await page.getByRole("button",{name:"알람 저장",exact:true}).click();
+   await page.getByText("09:00",{exact:true}).waitFor();
+   await second.getByRole("button",{name:"삭제",exact:true}).click();
+   await page.waitForFunction(()=>document.querySelectorAll(".alarm-list-item").length===1);
    // Scheduler fires the alarm while the learner is in another view.
-   alarm.active=true;alarm.due_at=new Date().toISOString();
+   alarm.active=true;alarm.phase="choice";alarm.occurrence_id="occurrence-1";alarm.due_at=new Date().toISOString();
    await page.locator('[data-nav="home"]:visible').first().click();
    await page.getByRole("heading",{name:"알람이 울리고 있어요",exact:true}).waitFor();
    await page.locator('[data-alarm-choice="1"]').click();
@@ -97,7 +126,7 @@ const publicAlarm=()=>alarm?{...alarm,question:alarm.active?{prompt:storedAlarmQ
    await page.locator("#alarmText").fill("자연법칙, 기술적 사상");
    await page.locator("#alarmTranscription button").click();
    await page.getByText(/모든 문제를 완료했어요/).waitFor();
-   assert.equal(alarm.phase,"completed");
+   assert.equal(alarm.phase,"scheduled");assert.equal(alarm.enabled,true);
    await page.locator('[data-nav="study"]:visible').first().click();
    await page.locator("#answer").waitFor();assert.equal(await page.locator("#answer").inputValue(),"둘째 문제 초안");
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

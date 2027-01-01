@@ -597,7 +597,7 @@ app.router.routes.append(Route("/mcp",endpoint=MCPEndpoint(),methods=["GET","POS
 
 app.include_router(make_preferences_router(require_account=require_account,settings=lambda:settings(),
     db_connect=lambda:db_connect(),active_corpus=lambda c,coll:active_corpus(c,coll),service_errors=service_errors))
-app.include_router(make_alarm_router(require_account=require_account,db_connect=lambda:db_connect(),service_errors=service_errors))
+app.include_router(make_alarm_router(require_account=require_account,db_connect=lambda:db_connect(),service_errors=service_errors,settings=lambda:settings()))
 
 # Register the frontend last so /api and /docs match first.
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

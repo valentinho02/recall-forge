@@ -143,3 +143,22 @@ button:disabled{cursor:not-allowed;opacity:.5} .feedback.uncertain{border-color:
  .alarm-question{padding:12px}
  .alarm-option-row{grid-template-columns:64px minmax(0,1fr)}
 }
+
+/* Repeatable morning alarms: large time, weekday toggles and simple settings. */
+.alarm-toolbar{display:flex;gap:10px;align-items:center;margin-bottom:16px}
+.alarm-list-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.alarm-list-time{font-size:42px;line-height:1.15;font-weight:700;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;margin-bottom:5px}
+.alarm-list-item{padding:20px}
+.alarm-meta{margin:12px 0 5px;font-size:14px;color:var(--muted)}
+.alarm-switch{width:58px;min-height:34px;border:0;background:#aaa69e;border-radius:30px;padding:4px;flex:0 0 58px;display:flex;align-items:center;transition:background .15s}
+.alarm-switch span{display:block;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 4px #0002;transition:transform .15s}
+.alarm-switch[aria-checked=true]{background:var(--red-dark)}
+.alarm-switch[aria-checked=true] span{transform:translateX(24px)}
+.alarm-clock-input{font-size:32px!important;font-weight:650;min-height:62px;text-align:center;font-variant-numeric:tabular-nums}
+.alarm-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:8px 0}
+.alarm-days button{min-width:0;min-height:44px;border:1px solid var(--line);border-radius:10px;background:#f6f4ef;color:var(--text);font-size:15px;font-weight:600;padding:0}
+.alarm-days button[aria-pressed=true]{background:var(--red-dark);border-color:var(--red-dark);color:white}
+.alarm-shortcuts{gap:14px;margin-top:8px}
+.alarm-shortcuts .text-link{padding:6px 2px;min-height:36px}
+.alarm-card select.field{width:100%}
+@media(max-width:380px){.alarm-days{gap:4px}.alarm-list-time{font-size:36px}.alarm-card{padding:16px}}

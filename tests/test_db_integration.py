@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet
 import api
 import answer_evaluator
 from accounts import create_account, init_tables
-from question_generator import init_questions, valid_candidate, candidate_ranges, insert_params
+from question_generator import init_questions, valid_candidate, candidate_ranges, insert_params, INSERT_QUESTION
 from question_refiner import init_refinements
 from rag_question_generator import init_tables as init_rag, INSERT_PERSONAL
 from vector_store import init_db, db_connect, UPSERT_CHUNK, search_chunks, UPSTAGE_PASSAGE
@@ -155,26 +155,72 @@ class DBIntegration(unittest.TestCase):
             self.assertIsNone(b.get("/api/study-session").json()["state"])
             self.assertEqual(a.put("/api/study-session",json={"state":None,"revision":3}).status_code,200)
             self.assertIsNone(a.get("/api/study-session").json()["state"])
-            # No API key or real push required for a custom quiz alarm.
-            from datetime import timedelta
-            from study_alarm import utcnow
-            due=utcnow()+timedelta(minutes=5)
-            alarm=a.put("/api/alarm",json={"due_at":due.isoformat(),"questions":[
-                {"prompt":"알짜힘 관련 요소?","options":["가속도","밀도"],"answer_index":0}]}).json()["alarm"]
-            aid=alarm["alarm_id"]
-            self.assertFalse(alarm["active"])
-            self.assertIsNone(b.get("/api/alarm").json()["alarm"])
-            self.assertEqual(b.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"choice":0}).status_code,404)
-            self.assertEqual(a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"choice":0}).status_code,409)
-            with patch("study_alarm.utcnow",return_value=due+timedelta(seconds=1)):
-                wrong=a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"choice":1}).json()["alarm"]
-                self.assertEqual(wrong["phase"],"transcribe")
-                self.assertEqual(a.get("/api/alarm").json()["alarm"]["correct_text"],"가속도")
-                typo=a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"transcription":"가속 도"}).json()["alarm"]
-                self.assertTrue(typo["active"])
-                finished=a.post("/api/alarm/answer",json={"alarm_id":aid,"index":0,"transcription":"가속도"}).json()["alarm"]
-                self.assertEqual(finished["phase"],"completed")
-                self.assertFalse(finished["active"])
+            # Use actual account-scoped DB cards and a second distinct answer to
+            # test automatic questions, recurring scheduling and isolation.
+            from datetime import datetime, timedelta, timezone
+            settings={"hour":7,"minute":30,"timezone_name":"Asia/Seoul","weekdays":[1,3],"subject":"물리"}
+            self.assertEqual(a.post("/api/alarm",json=settings).status_code,422)
+            self.assertEqual(b.post("/api/alarm",json=settings).status_code,422)
+            other_text="일정한 온도에서 물질의 단위 부피당 질량으로 밀도를 정의한다."
+            other_chunk={**chunk,"chunk_id":"alarm_chunk_"+sid,"subject":"화학","content":other_text,"heading":"물질"}
+            other_item={**item,"evidence":other_text,"answer":"밀도","concept":"물질의 성질"}
+            with db_connect() as conn:
+                conn.execute(UPSERT_CHUNK,(collection,corpus,other_chunk["chunk_id"],other_chunk["source"],"화학",
+                    1,[1],"물질",other_text,False,True,UPSTAGE_PASSAGE,Vector(v),Jsonb({})))
+                other_card=valid_candidate(other_chunk,candidate_ranges(other_chunk),other_item,collection,corpus,"fixture")
+                conn.execute(INSERT_QUESTION,insert_params(other_card)).fetchone()
+                conn.execute("UPDATE recallforge.questions SET review_status='approved' WHERE question_id=%s",(other_card["question_id"],))
+            self.assertEqual(b.post("/api/alarm",json=settings).status_code,422)
+            start=datetime(2027,1,4,21,tzinfo=timezone.utc)
+            with patch("study_alarm.utcnow",return_value=start):
+                result=a.post("/api/alarm",json=settings)
+                self.assertEqual(result.status_code,200,result.text)
+                alarm=result.json()["alarm"];aid=alarm["alarm_id"]
+                due=datetime.fromisoformat(alarm["due_at"])
+                self.assertEqual(due,start+timedelta(hours=1,minutes=30))
+                self.assertFalse(alarm["active"])
+                self.assertNotIn("question",alarm)
+                self.assertEqual(b.get("/api/alarm").json()["alarms"],[])
+                one=a.post("/api/alarm",json={**settings,"hour":8,"weekdays":[]}).json()["alarm"]
+                oid=one["alarm_id"]
+                self.assertEqual(len(a.get("/api/alarm").json()["alarms"]),2)
+                self.assertFalse(a.patch("/api/alarm/"+oid,json={"enabled":False}).json()["alarm"]["enabled"])
+                self.assertTrue(a.patch("/api/alarm/"+oid,json={"enabled":True}).json()["alarm"]["enabled"])
+                self.assertEqual(a.put("/api/alarm/"+oid,json={**settings,"hour":9,"weekdays":[]}).json()["alarm"]["hour"],9)
+                self.assertEqual(b.delete("/api/alarm/"+aid).status_code,404)
+                self.assertEqual(a.delete("/api/alarm/"+oid).status_code,200)
+                with patch("study_alarm.utcnow",return_value=due+timedelta(seconds=1)):
+                    active=a.get("/api/alarm").json()["alarms"][0]
+                    self.assertTrue(active["active"])
+                    self.assertNotIn("answer_index",active["question"])
+                    base={"alarm_id":aid,"occurrence_id":active["occurrence_id"],"index":0}
+                    self.assertEqual(b.post("/api/alarm/answer",json={**base,"choice":0}).status_code,404)
+                    self.assertCountEqual(active["question"]["options"],["가속도","밀도"])
+                    wrong_index=active["question"]["options"].index("밀도")
+                    wrong=a.post("/api/alarm/answer",json={**base,"choice":wrong_index}).json()["alarm"]
+                    self.assertEqual(wrong["phase"],"transcribe")
+                    self.assertEqual(a.get("/api/alarm").json()["alarms"][0]["correct_text"],"가속도")
+                    typo=a.post("/api/alarm/answer",json={**base,"transcription":"가속 도"}).json()["alarm"]
+                    self.assertTrue(typo["active"])
+                    result=a.post("/api/alarm/answer",json={**base,"transcription":"가속도"}).json()
+                    self.assertTrue(result["completed"])
+                    finished=result["alarm"]
+                    self.assertEqual(finished["phase"],"scheduled")
+                    self.assertTrue(finished["enabled"])
+                    self.assertFalse(finished["active"])
+                    next_due=datetime.fromisoformat(finished["due_at"])
+                    self.assertEqual(next_due,due+timedelta(days=2))
+                with patch("study_alarm.utcnow",return_value=next_due+timedelta(seconds=1)):
+                    active=a.get("/api/alarm").json()["alarms"][0]
+                    self.assertNotEqual(active["occurrence_id"],base["occurrence_id"])
+                    stale=a.post("/api/alarm/answer",json={**base,"choice":0}).json()
+                    self.assertFalse(stale["completed"]);self.assertTrue(stale["alarm"]["active"])
+                    result=a.post("/api/alarm/"+aid+"/skip").json()["alarm"]
+                    self.assertTrue(result["enabled"]);self.assertFalse(result["active"])
+                self.assertEqual(a.delete("/api/alarm/"+aid).status_code,200)
+            with db_connect() as conn:
+                conn.execute("DELETE FROM recallforge.questions WHERE question_id=%s",(other_card["question_id"],))
+                conn.execute("DELETE FROM recallforge.study_chunks WHERE collection=%s AND corpus_id=%s AND chunk_id=%s",(collection,corpus,other_chunk["chunk_id"]))
             self.assertEqual(a.put("/api/account/api-key",json={"api_key":"fixture-api-key-123"}).status_code,200)
             grade={"verdict":"correct","question_issue":"none","matched_elements":["가속도"],
                    "missing_elements":[],"incorrect_elements":[],"source_quote":text,
