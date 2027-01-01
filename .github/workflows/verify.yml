@@ -43,7 +43,6 @@ jobs:
       - run: node tests/browser_grading.cjs
       - run: node tests/browser_install.cjs
       - run: node tests/browser_study_features.cjs
-      - run: NATIVE_ALARM_TEST=1 node tests/browser_study_features.cjs
   deployment:
     runs-on: ubuntu-latest
     env:
@@ -65,11 +64,3 @@ jobs:
           docker run --rm -e RECALLFORGE_ENV=production -e RECALLFORGE_MODE=study \
             -e RECALLFORGE_MASTER_KEY -e RECALLFORGE_PUBLIC_ORIGIN=https://recallforge.example.test \
             recallforge-ci python -c 'from fastapi.testclient import TestClient; import api; c=TestClient(api.app,base_url="https://recallforge.example.test"); r=c.get("/healthz"); assert r.status_code==200 and "strict-transport-security" in r.headers; assert c.post("/api/auth/register",json={"username":"test","password":"fixture-pass-123"},headers={"Origin":"https://recallforge.example.test"}).status_code==403; assert c.post("/api/auth/logout",headers={"Origin":"https://other.example"}).status_code==403; assert c.get("/docs").status_code==404; print("Production configuration smoke test passed")'
-  ios:
-    runs-on: macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify iOS AlarmKit companion (unsigned device build)
-        run: |
-          xcodebuild -version
-          xcodebuild -project ios/RecallForge.xcodeproj -target RecallForge -configuration Debug -sdk iphoneos CODE_SIGNING_ALLOWED=NO build

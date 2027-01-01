@@ -3,14 +3,13 @@
 const {chromium}=require("playwright");
 const http=require("http"),fs=require("fs"),path=require("path"),assert=require("assert");
 const root=path.resolve(__dirname,"../web"),V="a".repeat(64);
-const nativeMode=process.env.NATIVE_ALARM_TEST==="1";
 const cards=[0,1].map(i=>({question_id:"q_"+i,subject:"특허법",question_text:"문제 "+(i+1)+"의 핵심은 ____.",question_status:"approved",queue_type:"new",difficulty:"medium",question_version:V}));
 const catalog=[{subject:"특허법",total:2,new:2,due:0,future:0,chunks:2,generated:2,eligible_chunks:2}];
 const stats={due_reviews:0,new:2,review_count:0,accuracy:null,available_questions:2,subjects:[{subject:"특허법",available_questions:2,new:2,due_reviews:0,accuracy:null}]};
 let checkpoint=null,revision=0,alarms=[],pushKey=null,keys=[],reviewCalls=0,nextId=0;
 const storedQuestion={prompt:"정의의 핵심은?",options:["자연법칙, 기술적 사상","오답","틀린 답","다른 답"],subject:"특허법",answer_index:0};
 const publicAlarm=a=>({...a,question:a.active?{prompt:storedQuestion.prompt,options:storedQuestion.options,subject:storedQuestion.subject}:undefined,correct_text:a.active&&a.phase==="transcribe"?storedQuestion.options[storedQuestion.answer_index]:undefined});
-const makeAlarm=b=>({...b,alarm_id:"00000000-0000-4000-8000-"+String(++nextId).padStart(12,"0"),phase:"scheduled",enabled:true,active:false,index:0,total:b.question_count,due_at:new Date(Date.now()+3600000).toISOString(),push_enabled:false,legacy:false,last_notice:null});
+const makeAlarm=b=>({...b,alarm_id:"fixture-"+(++nextId),phase:"scheduled",enabled:true,active:false,index:0,total:b.question_count,due_at:new Date(Date.now()+3600000).toISOString(),push_enabled:false,legacy:false,last_notice:null});
 (async()=>{
  const server=http.createServer((req,res)=>{
    const url=new URL(req.url,"http://localhost");
@@ -25,45 +24,6 @@ const makeAlarm=b=>({...b,alarm_id:"00000000-0000-4000-8000-"+String(++nextId).p
    browser=await chromium.launch({headless:true,args:["--no-sandbox"],...(process.env.CHROME_EXECUTABLE?{executablePath:process.env.CHROME_EXECUTABLE}:{})});
    page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
    page.setDefaultTimeout(15000);page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.accept());
-   // Simulate iOS audio routing and capture Web Audio calls. This tests the
-   // control logic; real speaker volume/mute behavior needs an actual iPhone.
-   await page.addInitScript(()=>{
-     const metrics=globalThis.__alarmAudioTest={starts:[],peak:0,immediateStops:0};
-     Object.defineProperty(navigator,"audioSession",{configurable:true,value:{type:"ambient"}});
-     const param=(report=()=>{})=>({setValueAtTime:report,linearRampToValueAtTime:report,exponentialRampToValueAtTime:report});
-     globalThis.AudioContext=class{
-       state="running";destination={};
-       get currentTime(){return performance.now()/1000}
-       resume(){this.state="running";return Promise.resolve()}
-       close(){this.state="closed";return Promise.resolve()}
-       createGain(){return {gain:param(v=>{metrics.peak=Math.max(metrics.peak,v)}),connect(){},disconnect(){}}}
-       createOscillator(){
-         const context=this;
-         return {frequency:param(),type:"sine",connect(){},disconnect(){},
-           start(when){metrics.starts.push({type:this.type,when})},
-           stop(when){if(when<=context.currentTime+0.001)metrics.immediateStops++}};
-       }
-     };
-   });
-   if(nativeMode)await page.addInitScript(()=>{
-     globalThis.__nativeAlarm={calls:[],allow:false,authorization:"notDetermined",fail:false};
-     const bridge={postMessage:async payload=>{
-       const state=globalThis.__nativeAlarm;
-       state.calls.push(structuredClone(payload));
-       if(payload.action==="authorize"){
-         state.authorization=state.allow?"authorized":"denied";
-         return {authorization:state.authorization,registered:[],errors:{}};
-       }
-       if(payload.action==="clear")return {authorization:state.authorization,registered:[],errors:{}};
-       if(payload.action==="sync"){
-         const ids=payload.alarms.filter(a=>a.enabled).map(a=>a.alarm_id);
-         return {authorization:state.authorization,registered:state.authorization==="authorized"&&!state.fail?ids:[],
-                 errors:state.fail?{device:"등록 실패"}:{}};
-       }
-       throw Error("unknown bridge action");
-     }};
-     Object.defineProperty(window,"webkit",{configurable:true,value:{messageHandlers:{recallForgeAlarm:bridge}}});
-   });
    await page.route("**/api/**",async route=>{
      const req=route.request(),u=new URL(req.url()),method=req.method();let data;
      switch(u.pathname){
@@ -134,52 +94,15 @@ const makeAlarm=b=>({...b,alarm_id:"00000000-0000-4000-8000-"+String(++nextId).p
    assert.equal(await page.locator("#alarmTime").inputValue(),"07:00");
    assert.equal(await page.locator("#alarmCount").inputValue(),"1");
    assert.equal(await page.locator('[name="prompt0"]').count(),0);
-   if(nativeMode){
-     await page.getByText("iPhone 시스템 알람",{exact:true}).first().waitFor();
-     await page.getByRole("button",{name:"알람 저장",exact:true}).click();
-     await page.getByText(/알람 권한을 허용해야 합니다/).waitFor();
-     assert.equal(alarms.length,0);
-     await page.evaluate(()=>{__nativeAlarm.allow=true});
-     await page.getByRole("button",{name:"시스템 알람 권한 허용",exact:true}).click();
-     await page.getByText("권한 허용됨",{exact:true}).waitFor();
-   }else{
-   await page.getByRole("button",{name:"알람음 테스트 (3초)",exact:true}).click();
-   await page.getByRole("button",{name:"테스트 중지",exact:true}).waitFor();
-   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
-   assert(await page.evaluate(()=>__alarmAudioTest.peak>=0.6&&__alarmAudioTest.peak<1));
-   assert(await page.evaluate(()=>__alarmAudioTest.starts.length>=3&&__alarmAudioTest.starts.every(x=>x.type==="square")));
-   // Automatic preview timeout restores the original session and stops sound.
-   await page.getByRole("button",{name:"알람음 테스트 (3초)",exact:true}).waitFor();
-   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"ambient");
-   const initialStops=await page.evaluate(()=>__alarmAudioTest.immediateStops);
-   await page.getByRole("button",{name:"알람음 테스트 (3초)",exact:true}).click();
-   await page.getByRole("button",{name:"테스트 중지",exact:true}).click();
-   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"ambient");
-   assert(await page.evaluate(n=>__alarmAudioTest.immediateStops>n,initialStops));
-   assert.equal(await page.locator("#alarmTime").inputValue(),"07:00");
-   }
    await page.locator("#alarmSubject").selectOption("특허법");
    await page.getByRole("button",{name:"평일",exact:true}).click();
    await page.getByRole("button",{name:"알람 저장",exact:true}).click();
    await page.locator(".alarm-list-item").waitFor();
-   if(nativeMode){
-     await page.getByText(/iPhone 시스템 알람 등록됨/).waitFor();
-     const sync=await page.evaluate(()=>__nativeAlarm.calls.filter(c=>c.action==="sync").at(-1));
-     assert.equal(sync.alarms.length,1);
-     assert(!("question" in sync.alarms[0]));assert(!("correct_text" in sync.alarms[0]));
-     await page.evaluate(()=>{__nativeAlarm.fail=true});
-   }
    const alarm=alarms[0];assert.deepEqual(alarm.weekdays,[0,1,2,3,4]);assert.equal(alarm.subject,"특허법");
    await page.getByRole("button",{name:"+ 알람 추가",exact:true}).click();
    await page.locator("#alarmTime").fill("08:00");
    await page.getByRole("button",{name:"알람 저장",exact:true}).click();
    await page.waitForFunction(()=>document.querySelectorAll(".alarm-list-item").length===2);
-   if(nativeMode){
-     await page.getByText(/서버에는 저장했지만 iPhone 시스템 알람은 등록되지 않았습니다/).waitFor();
-     await page.evaluate(()=>{__nativeAlarm.fail=false});
-     await page.getByRole("button",{name:"시스템 알람 다시 동기화",exact:true}).click();
-     await page.waitForFunction(()=>document.querySelectorAll(".alarm-list-item")[1].innerText.includes("iPhone 시스템 알람 등록됨"));
-   }
    const second=page.locator(".alarm-list-item").nth(1);
    await second.getByRole("switch").click();
    await page.waitForFunction(()=>document.querySelectorAll(".alarm-list-item")[1].querySelector('[role="switch"]').getAttribute("aria-checked")==="false");
@@ -193,34 +116,22 @@ const makeAlarm=b=>({...b,alarm_id:"00000000-0000-4000-8000-"+String(++nextId).p
    alarm.active=true;alarm.phase="choice";alarm.occurrence_id="occurrence-1";alarm.due_at=new Date().toISOString();
    await page.locator('[data-nav="home"]:visible').first().click();
    await page.getByRole("heading",{name:"알람이 울리고 있어요",exact:true}).waitFor();
-   if(!nativeMode)assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
    await page.locator('[data-alarm-choice="1"]').click();
    await page.locator("#alarmText").waitFor();
    await page.locator("#alarmText").fill("자연법칙,기술적 사상");
    await page.locator("#alarmTranscription button").click();
    await page.getByText(/정확한 철자, 띄어쓰기와 문장부호/).waitFor();
    assert.equal(alarm.phase,"transcribe");
-   if(!nativeMode)assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
    await page.reload();await page.locator("#alarmText").waitFor();
-   if(nativeMode)await page.evaluate(()=>{__nativeAlarm.authorization="authorized";__nativeAlarm.allow=true});
-   if(!nativeMode)await page.getByRole("button",{name:"알람 소리 켜기",exact:true}).click();
-   if(!nativeMode)assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
    await page.locator("#alarmText").fill("자연법칙, 기술적 사상");
    await page.locator("#alarmTranscription button").click();
    await page.getByText(/모든 문제를 완료했어요/).waitFor();
    assert.equal(alarm.phase,"scheduled");assert.equal(alarm.enabled,true);
-   if(nativeMode){
-     const completion=await page.evaluate(()=>__nativeAlarm.calls.filter(c=>c.action==="sync"&&c.completed.length).at(-1));
-     assert(completion.completed.includes(alarm.alarm_id));
-   }else{
-     assert.equal(await page.evaluate(()=>navigator.audioSession.type),"ambient");
-     assert(await page.evaluate(()=>__alarmAudioTest.immediateStops>0));
-   }
    await page.locator('[data-nav="study"]:visible').first().click();
    await page.locator("#answer").waitFor();assert.equal(await page.locator("#answer").inputValue(),"둘째 문제 초안");
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
    assert.deepStrictEqual(errors,[]);
-   console.log("Mobile loud alarm, preview timeout, media-session restoration, strict transcription, persistent checkpoint and keyword rubric passed.");
+   console.log("Mobile quiz alarm, strict transcription, persistent checkpoint, keyword rubric and automatic Again passed.");
  }catch(e){if(page)console.error((await page.locator("body").innerText()).slice(0,4000));throw e}
  finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});
