@@ -165,6 +165,7 @@ class DBIntegration(unittest.TestCase):
             other_chunk={**chunk,"chunk_id":"alarm_chunk_"+sid,"subject":"화학","content":other_text,"heading":"물질"}
             other_item={**item,"evidence":other_text,"answer":"밀도","concept":"물질의 성질"}
             with db_connect() as conn:
+                register_vector(conn)
                 conn.execute(UPSERT_CHUNK,(collection,corpus,other_chunk["chunk_id"],other_chunk["source"],"화학",
                     1,[1],"물질",other_text,False,True,UPSTAGE_PASSAGE,Vector(v),Jsonb({})))
                 other_card=valid_candidate(other_chunk,candidate_ranges(other_chunk),other_item,collection,corpus,"fixture")
