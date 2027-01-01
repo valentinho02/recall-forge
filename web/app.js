@@ -449,7 +449,7 @@ document.addEventListener("click",async e=>{
  case "reset-accuracy":await resetAccuracy();break;
  case "pdf-resume":await resumeDirectPdf();break;
  case "logout":
-   busy=true;try{await persistStudy();await api("auth/logout",{method:"POST"});resetAccount();authError="";location.hash="home"}catch(e){error=e.message}finally{busy=false;render()}break;
+   busy=true;try{await persistStudy();await globalThis.RecallAlarm?.clearNative();await api("auth/logout",{method:"POST"});resetAccount();authError="";location.hash="home"}catch(e){error=e.message}finally{busy=false;render()}break;
  case "delete-key":
    if(!confirm("저장한 API 키를 삭제할까요?"))return;
    busy=true;try{await api("account/api-key",{method:"DELETE"});account.api_key_saved=false;keyRejected=false;keyVerified=false;error="키를 삭제했습니다."}catch(e){error=e.message}finally{busy=false;render()}break;
