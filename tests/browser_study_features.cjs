@@ -24,6 +24,26 @@ const makeAlarm=b=>({...b,alarm_id:"fixture-"+(++nextId),phase:"scheduled",enabl
    browser=await chromium.launch({headless:true,args:["--no-sandbox"],...(process.env.CHROME_EXECUTABLE?{executablePath:process.env.CHROME_EXECUTABLE}:{})});
    page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
    page.setDefaultTimeout(15000);page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.accept());
+   // Simulate iOS audio routing and capture Web Audio calls. This tests the
+   // control logic; real speaker volume/mute behavior needs an actual iPhone.
+   await page.addInitScript(()=>{
+     const metrics=globalThis.__alarmAudioTest={starts:[],peak:0,immediateStops:0};
+     Object.defineProperty(navigator,"audioSession",{configurable:true,value:{type:"ambient"}});
+     const param=(report=()=>{})=>({setValueAtTime:report,linearRampToValueAtTime:report,exponentialRampToValueAtTime:report});
+     globalThis.AudioContext=class{
+       state="running";destination={};
+       get currentTime(){return performance.now()/1000}
+       resume(){this.state="running";return Promise.resolve()}
+       close(){this.state="closed";return Promise.resolve()}
+       createGain(){return {gain:param(v=>{metrics.peak=Math.max(metrics.peak,v)}),connect(){},disconnect(){}}}
+       createOscillator(){
+         const context=this;
+         return {frequency:param(),type:"sine",connect(){},disconnect(){},
+           start(when){metrics.starts.push({type:this.type,when})},
+           stop(when){if(when<=context.currentTime+0.001)metrics.immediateStops++}};
+       }
+     };
+   });
    await page.route("**/api/**",async route=>{
      const req=route.request(),u=new URL(req.url()),method=req.method();let data;
      switch(u.pathname){
@@ -94,6 +114,20 @@ const makeAlarm=b=>({...b,alarm_id:"fixture-"+(++nextId),phase:"scheduled",enabl
    assert.equal(await page.locator("#alarmTime").inputValue(),"07:00");
    assert.equal(await page.locator("#alarmCount").inputValue(),"1");
    assert.equal(await page.locator('[name="prompt0"]').count(),0);
+   await page.getByRole("button",{name:"알람음 테스트 (3초)",exact:true}).click();
+   await page.getByRole("button",{name:"테스트 중지",exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
+   assert(await page.evaluate(()=>__alarmAudioTest.peak>=0.6&&__alarmAudioTest.peak<1));
+   assert(await page.evaluate(()=>__alarmAudioTest.starts.length>=3&&__alarmAudioTest.starts.every(x=>x.type==="square")));
+   // Automatic preview timeout restores the original session and stops sound.
+   await page.getByRole("button",{name:"알람음 테스트 (3초)",exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"ambient");
+   const initialStops=await page.evaluate(()=>__alarmAudioTest.immediateStops);
+   await page.getByRole("button",{name:"알람음 테스트 (3초)",exact:true}).click();
+   await page.getByRole("button",{name:"테스트 중지",exact:true}).click();
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"ambient");
+   assert(await page.evaluate(n=>__alarmAudioTest.immediateStops>n,initialStops));
+   assert.equal(await page.locator("#alarmTime").inputValue(),"07:00");
    await page.locator("#alarmSubject").selectOption("특허법");
    await page.getByRole("button",{name:"평일",exact:true}).click();
    await page.getByRole("button",{name:"알람 저장",exact:true}).click();
@@ -116,22 +150,28 @@ const makeAlarm=b=>({...b,alarm_id:"fixture-"+(++nextId),phase:"scheduled",enabl
    alarm.active=true;alarm.phase="choice";alarm.occurrence_id="occurrence-1";alarm.due_at=new Date().toISOString();
    await page.locator('[data-nav="home"]:visible').first().click();
    await page.getByRole("heading",{name:"알람이 울리고 있어요",exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
    await page.locator('[data-alarm-choice="1"]').click();
    await page.locator("#alarmText").waitFor();
    await page.locator("#alarmText").fill("자연법칙,기술적 사상");
    await page.locator("#alarmTranscription button").click();
    await page.getByText(/정확한 철자, 띄어쓰기와 문장부호/).waitFor();
    assert.equal(alarm.phase,"transcribe");
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
    await page.reload();await page.locator("#alarmText").waitFor();
+   await page.getByRole("button",{name:"알람 소리 켜기",exact:true}).click();
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"playback");
    await page.locator("#alarmText").fill("자연법칙, 기술적 사상");
    await page.locator("#alarmTranscription button").click();
    await page.getByText(/모든 문제를 완료했어요/).waitFor();
    assert.equal(alarm.phase,"scheduled");assert.equal(alarm.enabled,true);
+   assert.equal(await page.evaluate(()=>navigator.audioSession.type),"ambient");
+   assert(await page.evaluate(()=>__alarmAudioTest.immediateStops>0));
    await page.locator('[data-nav="study"]:visible').first().click();
    await page.locator("#answer").waitFor();assert.equal(await page.locator("#answer").inputValue(),"둘째 문제 초안");
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
    assert.deepStrictEqual(errors,[]);
-   console.log("Mobile quiz alarm, strict transcription, persistent checkpoint, keyword rubric and automatic Again passed.");
+   console.log("Mobile loud alarm, preview timeout, media-session restoration, strict transcription, persistent checkpoint and keyword rubric passed.");
  }catch(e){if(page)console.error((await page.locator("body").innerText()).slice(0,4000));throw e}
  finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});
